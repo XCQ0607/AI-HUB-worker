@@ -27,6 +27,7 @@
   "MIRROR_FALLBACK_MS": "0",
   "PLATFORM_OTA_CONTROL_TOKEN": "",
   "PLATFORM_MASTER_URL": "",
+  "_PLATFORM_MASTER_URL": "可选；主控端地址（仅允许 https:// 或本机回环 http://localhost），填写后本节点运行于被控模式",
   "PLATFORM_CLAIM_CODE": "",
   "PLATFORM_MASTER_TOKEN": "",
   "PLATFORM_NODE_NAME": "",

@@ -105,3 +105,22 @@ export function presentedCredentials(req: Request): string[] {
   if (bearer && !out.includes(bearer)) out.push(bearer)
   return out
 }
+
+/**
+ * Upstream v0.1.34 security guard: master URL must be https://, or http:// pointing to loopback
+ * (localhost / 127.0.0.0/8 / ::1). Plain public HTTP allows MITM tampering with admissionMode.
+ */
+export function isSecureMasterUrl(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  let u: URL
+  try { u = new URL(trimmed) } catch { return false }
+  if (u.protocol === 'https:') return Boolean(u.hostname)
+  if (u.protocol !== 'http:') return false
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (host === 'localhost' || host === '::1') return true
+  if (/^127(?:\.\d{1,3}){3}$/.test(host)) {
+    return host.split('.').every(seg => Number(seg) >= 0 && Number(seg) <= 255)
+  }
+  return false
+}

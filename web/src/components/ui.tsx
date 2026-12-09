@@ -160,10 +160,10 @@ export function Drawer({ open, title, subtitle, onClose, children }: {
   )
 }
 
-export function Badge({ tone = 'neutral', dot = false, icon, children }: {
-  tone?: BadgeTone; dot?: boolean; icon?: ReactNode; children: ReactNode
+export function Badge({ tone = 'neutral', dot = false, icon, title, children }: {
+  tone?: BadgeTone; dot?: boolean; icon?: ReactNode; title?: string; children: ReactNode
 }) {
-  return <span className={`badge badge-${tone}`}>{dot && <i className="b-dot" />}{icon}{children}</span>
+  return <span className={`badge badge-${tone}`} title={title}>{dot && <i className="b-dot" />}{icon}{children}</span>
 }
 
 const ACTION_LABELS: Record<string, string> = {

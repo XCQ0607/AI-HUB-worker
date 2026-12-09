@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ExternalLink, Network, Plus, RefreshCw, Search, Server, Trash2 } from 'lucide-react'
+import { AlertTriangle, ExternalLink, Network, Plus, RefreshCw, Search, Server, Trash2 } from 'lucide-react'
 import { api, ago, bytes, fmtTime, shortId } from '../api'
 import { Badge, Card, ConfirmDialog, CopyBtn, EmptyState, Modal, Select, useToast } from '../components/ui'
 
@@ -66,6 +66,9 @@ export function Nodes() {
           <div className="kv-row"><span className="muted">准入控制权</span>{ov.modeControlled ? <Badge tone="warn">由主控端接管</Badge> : <Badge tone="ok">本地自主控制</Badge>}</div>
           {ov.masterLastError && <div className="kv-row"><span className="muted">最近错误</span><span className="bad">{ov.masterLastError}</span></div>}
         </div>
+        <p className="muted small" style={{ marginTop: 12 }}>
+          安全要求：<code>PLATFORM_MASTER_URL</code> 必须使用 <code>https://</code>（本地开发允许 loopback 地址），明文 HTTP 地址将被自动忽略以防准入模式被篡改。
+        </p>
       </Card>
     )
   }
@@ -81,6 +84,14 @@ export function Nodes() {
             </button>
           </div>
         }>
+        {ov.masterUrlInsecure && (
+          <div className="banner banner-bad" style={{ marginBottom: 14 }}>
+            <AlertTriangle size={16} className="bad" style={{ flexShrink: 0 }} />
+            <span className="small">
+              检测到不安全的主控端地址 <code>{ov.masterUrl || 'PLATFORM_MASTER_URL'}</code>：非 <code>https://</code> 或本地 loopback 地址已被拒绝，被控端上报已停用以防止准入模式被中间人篡改。请修改环境变量为 <code>https://</code> 地址后重新部署。
+            </span>
+          </div>
+        )}
         {nodes.length === 0 ? (
           <EmptyState icon={<Network size={24} />} title="暂无被控端节点" hint="如果只部署了单台中转，不需要配置此项" />
         ) : (() => {
@@ -213,7 +224,7 @@ export function Nodes() {
                 <pre>{snippet}</pre>
                 <CopyBtn value={snippet} label="配置片段" />
               </div>
-              <p className="muted small">提示：被控端按 <code>PLATFORM_REPORT_INTERVAL_SECONDS</code>（默认 300 秒）周期上报，下发准入模式指令可能存在最多 1 个上报周期的同步延迟。</p>
+              <p className="muted small">提示：<code>PLATFORM_MASTER_URL</code> 必须使用 <code>https://</code>（本地开发允许 loopback 地址），否则被控端将拒绝上报。被控端按 <code>PLATFORM_REPORT_INTERVAL_SECONDS</code>（默认 300 秒）周期上报，下发准入模式指令可能存在最多 1 个上报周期的同步延迟。</p>
             </div>
           )
         })() : (

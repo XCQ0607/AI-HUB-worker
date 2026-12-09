@@ -2,6 +2,21 @@
 
 All notable changes to **AI-HUB-worker** (`XCQ0607/AI-HUB-worker`) will be documented in this file.
 
+## v1.0.2 (2026-12-09)
+
+### 上游 v0.1.33 – v0.1.34 协议与安全同步
+
+- **同步上游 `WNLUO/dsh-mobile-server` 至 `ac4b02ea`（relay `v0.1.34`）**：更新 `protocol/upstream.lock.json` 与 `worker/src/protocol.generated.ts`。
+- **OTA Ed25519 签名存储、回传与发布审计**：`ota_releases` 自动迁移新增可空 `signature` / `key_id` 列；`/publish` 支持可选 `signature` 与 `key_id` 查询参数（覆盖同版本时同步刷新签名）；`/latest` 原样回传 `signature` 与 `keyId`；控制面 Bearer Token 与管理员面板发布均记录 `ota.publish` 审计日志（含 `sha256`、`signature=present|none`、`keyId` 与来源 IP）。
+- **隧道注册回执 `tunnelAuth`**：`0x02 registered` 新增 `tunnelAuth`（`"secret"` / `"none"`），让新版宿主面板准确感知中转是否开启注册密钥校验。
+- **离线镜像密文信封透传与防冻结吊销**：`0x17 sync` 放行端到端加密信封（base64 字符串或含 `env` 字段的对象）原样存储与回传；当同步帧正文畸形或超限被拒时，仍刷新已有条目的 `creds` 凭据摘要，确保设备吊销立即生效。
+- **安全审计加固（对齐上游 `d70a5238`）**：
+  - SSE 每设备配额改按请求出示凭据的 SHA-256 摘要计算（不再信任可伪造的 `X-Dsh-Device`，且凭据原文不驻留内存）；
+  - 隧道握手准入（`admitHandshake`）支持按 `x-dsh-device` 只读校验设备绑定状态；
+  - 注册帧 `instanceId` 超过 128 字节直接拒绝返回 `instance_id_too_long`，新增在线隧道数上限防护（`too_many_tunnels`）；
+  - 节点联邦主控地址 `PLATFORM_MASTER_URL` 强制校验为 `https://`（或本地开发回环地址），拒绝明文公网 HTTP 防止中间人篡改 `admissionMode`。
+- **管理控制台 UI 升级**：OTA 页面新增签名状态列（含 `keyId` 展示与一键复制签名）及发布弹窗可选签名/密钥标识输入；系统设置与节点联邦页面清晰展示 `tunnelAuth` 状态及非 HTTPS 主控地址安全告警；同步更新 `README.md` 与 `env-template.json`。
+
 ## v1.0.1 (2026-11-28)
 
 ### 上游协议同步与架构精简

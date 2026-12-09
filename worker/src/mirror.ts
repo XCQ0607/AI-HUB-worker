@@ -110,15 +110,10 @@ export class MirrorStore {
     }
   }
 
-  remember(instanceId: string, payload: any, keepBodies: boolean): boolean {
-    const key = instanceId.trim()
-    if (!key || !payload || payload.kind !== 'sync') return false
-    const sessions = payload.sessions, workspaces = payload.workspaces
-    if (sessions?.ok !== true || workspaces?.ok !== true) return false
-
+  private parseCreds(raw: unknown): CredEntry[] {
     const creds: CredEntry[] = []
-    if (Array.isArray(payload.creds)) {
-      for (const item of payload.creds) {
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
         if (creds.length >= MAX_CREDS) break
         const rawHash = typeof item === 'string' ? item : item?.hash
         const hash = typeof rawHash === 'string' ? rawHash.trim().toLowerCase() : ''
@@ -127,6 +122,50 @@ export class MirrorStore {
         creds.push({ hash, expiresAt: exp })
       }
     }
+    return creds
+  }
+
+  /**
+   * Upstream v0.1.33: accept legacy `{ ok: true }` lists as well as end-to-end sealed envelopes
+   * (base64 string or object containing `env`).
+   */
+  private acceptsList(value: unknown): boolean {
+    if (typeof value === 'string') return true
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const obj = value as Record<string, unknown>
+      return obj.ok === true || obj.env !== undefined
+    }
+    return false
+  }
+
+  /**
+   * Upstream v0.1.34: when a sync frame's body is rejected, still update the existing entry's
+   * credential digests so device revocations take effect immediately rather than being frozen.
+   */
+  private refreshCredsOnly(key: string, payload: any) {
+    const prev = this.getEntry(key)
+    if (!prev) return
+    const creds = this.parseCreds(payload.creds)
+    const credsStr = JSON.stringify(creds)
+    if (prev.credsStr === credsStr) return
+    prev.creds = creds
+    prev.credsStr = credsStr
+    prev.bytes = enc.encode(prev.sessions).byteLength + enc.encode(prev.workspaces).byteLength + credsStr.length
+    prev.fingerprint = `${prev.sessionsRev}:${prev.workspacesRev}:${prev.sessions.length}:${prev.workspaces.length}:${prev.sessions || prev.workspaces ? 1 : 0}:${credsStr}`
+    prev.dirty = true
+    this.persist(prev)
+  }
+
+  remember(instanceId: string, payload: any, keepBodies: boolean): boolean {
+    const key = instanceId.trim()
+    if (!key || !payload || payload.kind !== 'sync') return false
+    const sessions = payload.sessions, workspaces = payload.workspaces
+    if (!this.acceptsList(sessions) || !this.acceptsList(workspaces)) {
+      this.refreshCredsOnly(key, payload)
+      return false
+    }
+
+    const creds = this.parseCreds(payload.creds)
 
     let sBody = '', wBody = ''
     if (keepBodies) {
@@ -134,15 +173,21 @@ export class MirrorStore {
         sBody = JSON.stringify(sessions)
         wBody = JSON.stringify(workspaces)
       } catch {
+        this.refreshCredsOnly(key, payload)
         return false
       }
-      if (enc.encode(sBody).byteLength + enc.encode(wBody).byteLength > MAX_ENTRY_BYTES) return false
+      if (enc.encode(sBody).byteLength + enc.encode(wBody).byteLength > MAX_ENTRY_BYTES) {
+        this.refreshCredsOnly(key, payload)
+        return false
+      }
     }
 
-    const sRev = typeof sessions.revision === 'string' ? sessions.revision : ''
-    const wRev = typeof workspaces.revision === 'string' ? workspaces.revision : ''
-    const sGen = typeof sessions.generatedAt === 'number' ? Math.floor(sessions.generatedAt) : 0
-    const wGen = typeof workspaces.generatedAt === 'number' ? Math.floor(workspaces.generatedAt) : 0
+    const sObj = sessions && typeof sessions === 'object' ? sessions : null
+    const wObj = workspaces && typeof workspaces === 'object' ? workspaces : null
+    const sRev = typeof sObj?.revision === 'string' ? sObj.revision : ''
+    const wRev = typeof wObj?.revision === 'string' ? wObj.revision : ''
+    const sGen = typeof sObj?.generatedAt === 'number' ? Math.floor(sObj.generatedAt) : 0
+    const wGen = typeof wObj?.generatedAt === 'number' ? Math.floor(wObj.generatedAt) : 0
     const credsStr = JSON.stringify(creds)
     const size = enc.encode(sBody).byteLength + enc.encode(wBody).byteLength + credsStr.length
     const now = Date.now()

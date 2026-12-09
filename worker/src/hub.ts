@@ -5,8 +5,8 @@ import { OtaStore } from './ota'
 import { WebhookService } from './webhook'
 import {
   T, b64uDecode, b64uEncode, cmpVersion, ctEq, decodeFrame, encodeFrame, forwardable,
-  isControlPlanePath, jsonFrame, normalizePath, parseJson, presentedCredentials, routedPath,
-  sha256Hex, stripDeployPrefix, text, validCloseCode, type Frame,
+  isControlPlanePath, isSecureMasterUrl, jsonFrame, normalizePath, parseJson, presentedCredentials,
+  routedPath, sha256Hex, stripDeployPrefix, text, validCloseCode, type Frame,
 } from './protocol'
 
 export interface Env extends AdminEnv {
@@ -46,6 +46,8 @@ const MAX_WS_CONNECTIONS = 256
 const MAX_WS_MSG = 8 * 1024 * 1024
 const MAX_SSE_CONNECTIONS = 64
 const MAX_SSE_PER_DEVICE = 3
+const MAX_INSTANCE_ID_BYTES = 128
+const MAX_ONLINE_TUNNELS = 65_536
 const HEADER_TIMEOUT = 60_000
 // 单条密文上限与上游 MAX_BLOB_BYTES 默认上限（64 MiB）一致；每实例总量 256 MiB，超限先淘汰该实例最旧条目。
 const MAX_BLOB = 64 * 1024 * 1024, MAX_BLOB_INSTANCE = 256 * 1024 * 1024, BLOB_TTL = 7 * 86400_000
@@ -206,7 +208,14 @@ export class Hub extends DurableObject<Env> {
     if (path.startsWith('/api/desktop-plugins/ota/')) {
       const rest = path.slice('/api/desktop-plugins/ota/'.length)
       const isAdmin = req.method === 'POST' ? await this.admin.isAdmin(req) : false
-      const res = await this.ota.handle(req, url, rest, isAdmin)
+      const res = await this.ota.handle(req, url, rest, isAdmin, info => {
+        this.admin.audit(
+          isAdmin ? '(admin-ota)' : 'ota-control',
+          'ota.publish',
+          `${info.platform}/${info.channel}/${info.version}`,
+          `sha256=${info.sha256} signature=${info.signaturePresent ? 'present' : 'none'} keyId=${info.keyId}${info.ip ? ` ip=${info.ip}` : ''}`,
+        )
+      })
       if (res) return res
     }
 
@@ -247,7 +256,10 @@ export class Hub extends DurableObject<Env> {
       server.close(1000, 'diag_ok')
       return new Response(null, { status: 101, webSocket: client })
     }
-    const err = this.admin.admit(req.headers.get('x-dsh-license') ?? '')
+    const err = this.admin.admitHandshake(
+      req.headers.get('x-dsh-license') ?? '',
+      req.headers.get('x-dsh-device') ?? '',
+    )
     if (err) return json(401, { code: 'admission_denied', message: err })
     const [client, server] = Object.values(new WebSocketPair())
     this.ctx.acceptWebSocket(server, ['tunnel'])
@@ -348,16 +360,19 @@ export class Hub extends DurableObject<Env> {
 
   private onRegister(ws: WebSocket, att: TAtt, f: Frame) {
     const r = parseJson(f.payload) ?? {}
-    const instance = String(r.instanceId ?? '').trim().slice(0, 200)
+    const instance = String(r.instanceId ?? '').trim()
     const version = String(r.version ?? '').slice(0, 32)
     const now = Date.now()
-    if (instance) this.pluginSeen.set(instance, { version, at: now })
     const reject = (message: string, extra: object = {}) => {
       this.send(ws, jsonFrame(T.wsError, 0, { message, ...extra }))
       try { ws.close(1008, closeReason(message)) } catch { /* */ }
       this.dropTunnel(att.tid)
     }
+    if (enc.encode(instance).byteLength > MAX_INSTANCE_ID_BYTES) {
+      return reject('instance id too long', { code: 'instance_id_too_long' })
+    }
     if (instance && /[\/\x00-\x1f\x7f]/.test(instance)) return reject('invalid instanceId', { code: 'invalid_instance' })
+    if (instance) this.pluginSeen.set(instance, { version, at: now })
     const license = String(r.license || att.license || '')
     const err = this.admin.admit(license, instance)
     if (err) return reject(err)
@@ -374,21 +389,26 @@ export class Hub extends DurableObject<Env> {
     if (instance) this.pluginRejected.delete(instance)
     if (att.reg && att.instance && att.instance !== instance) return reject('one tunnel can only bind one instance', { code: 'instance_mismatch' })
     if (instance) {
-      for (const o of this.tunnels()) {
-        if (o.att.tid !== att.tid && o.att.reg && o.att.instance === instance) {
-          o.att.reg = false
-          try { o.ws.serializeAttachment(o.att) } catch { /* */ }
-          this.dropTunnel(o.att.tid)
-          try { o.ws.close(1000, 'superseded') } catch { /* */ }
-        }
+      const existing = this.tunnels().filter(t => t.att.tid !== att.tid && t.att.reg && t.att.instance === instance)
+      if (!existing.length && this.tunnels().filter(t => t.att.reg).length >= MAX_ONLINE_TUNNELS) {
+        return reject('relay tunnel limit reached', { code: 'too_many_tunnels' })
+      }
+      for (const o of existing) {
+        o.att.reg = false
+        try { o.ws.serializeAttachment(o.att) } catch { /* */ }
+        this.dropTunnel(o.att.tid)
+        try { o.ws.close(1000, 'superseded') } catch { /* */ }
       }
       this.admin.touchInstance(instance, version, att.ip, license)
     }
     att.reg = true; att.instance = instance; att.version = version; att.license = license; att.saved = now
     ws.serializeAttachment(att)
-    // blobUpload 声明本连接的分片能力；宿主据此决定走分片还是旧整包。无 R2 时不下发，
-    // 宿主自动回退到 blobPut id=0 整包语义。
-    const registeredAck: Record<string, unknown> = { ok: true, mirror: this.admin.mirrorEnabled }
+    // blobUpload 声明本连接的分片能力；tunnelAuth 告知宿主本次注册是否经过密钥校验。
+    const registeredAck: Record<string, unknown> = {
+      ok: true,
+      mirror: this.admin.mirrorEnabled,
+      tunnelAuth: secret ? 'secret' : 'none',
+    }
     if (this.env.BLOB) registeredAck.blobUpload = { maxChunkBytes: MAX_CHUNK_BYTES, maxBlobBytes: MAX_BLOB }
     this.send(ws, jsonFrame(T.registered, 0, registeredAck))
   }
@@ -503,6 +523,10 @@ export class Hub extends DurableObject<Env> {
     const master = this.env.PLATFORM_MASTER_URL?.trim()
     const claim = this.env.PLATFORM_CLAIM_CODE?.trim()
     if (!master || !claim) return
+    if (!isSecureMasterUrl(master)) {
+      this.admin.setSetting('master_last_error', '主控地址必须为 https:// 或本机回环，已拒绝上报')
+      return
+    }
     this.lastSlaveReport = now
     const prevMode = this.admin.mode
     this.admin.flushMetrics()
@@ -672,7 +696,7 @@ export class Hub extends DurableObject<Env> {
     return out
   }
 
-  private forwardHttp(
+  private async forwardHttp(
     req: Request,
     tun: { ws: WebSocket; att: TAtt },
     url: URL,
@@ -681,7 +705,9 @@ export class Hub extends DurableObject<Env> {
   ): Promise<Response> {
     const tid = tun.att.tid
     const isSse = (req.headers.get('accept') ?? '').toLowerCase().includes('text/event-stream')
-    const device = (req.headers.get('x-dsh-device') ?? '').trim() || presentedCredentials(req)[0] || '<unknown>'
+    // Upstream v0.1.34: key per-device SSE quota by SHA-256 of presented credential (not spoofable X-Dsh-Device).
+    const rawCred = isSse ? presentedCredentials(req)[0] : undefined
+    const device = isSse ? (rawCred ? await sha256Hex(rawCred) : '<unknown>') : ''
 
     // Per-tunnel MAX_PENDING and SSE top-flow eviction (MAX_SSE_PER_DEVICE = 3, MAX_SSE_CONNECTIONS = 64).
     const tunPend: [number, Pend][] = []

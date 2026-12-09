@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Key, Plus, ShieldCheck, Trash2 } from 'lucide-react'
+import { AlertTriangle, Key, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import { api, ago } from '../api'
 import { Badge, Card, ConfirmDialog, CopyBtn, EmptyState, Modal, useToast } from '../components/ui'
 
@@ -146,16 +146,29 @@ export function SettingsPage({ onLogout }: { onLogout: () => void }) {
         <Card title="绑定状态" subtitle="只读；改配置需编辑 env.json 或 wrangler secret">
           <div className="kv-list">
             <div className="kv-row"><span className="muted">隧道注册密钥 (TUNNEL_REGISTER_SECRET)</span>
-              <Badge tone={data.registerSecretSet ? 'ok' : 'neutral'}>{data.registerSecretSet ? '已启用校验' : '未设置'}</Badge></div>
+              <Badge tone={data.registerSecretSet ? 'ok' : 'warn'}>{data.registerSecretSet ? '已启用校验 (secret)' : '未设置 (none)'}</Badge></div>
             <div className="kv-row"><span className="muted">Cloudflare R2 (BLOB / OTA)</span>
               <Badge tone={data.r2Enabled ? 'ok' : 'warn'}>{data.r2Enabled ? '已绑定' : '未绑定'}</Badge></div>
             <div className="kv-row"><span className="muted">OTA 发布令牌 (PLATFORM_OTA_CONTROL_TOKEN)</span>
               <Badge tone={data.otaTokenSet ? 'ok' : 'neutral'}>{data.otaTokenSet ? '已配置' : '仅管理员面板可用'}</Badge></div>
             <div className="kv-row"><span className="muted">联邦角色</span>
-              <Badge tone="accent">{data.role === 'slave'
-                ? `被控端${data.nodeName ? ` (${data.nodeName})` : ''} → ${data.masterUrl}`
-                : (data.nodesTotal > 0 ? `主控端 (${data.nodesOnline ?? 0}/${data.nodesTotal} 在线)` : '单机模式 (暂无被控节点)')}</Badge></div>
+              {data.masterUrlInsecure ? (
+                <Badge tone="bad">主控地址非 HTTPS（已忽略）</Badge>
+              ) : (
+                <Badge tone="accent">{data.role === 'slave'
+                  ? `被控端${data.nodeName ? ` (${data.nodeName})` : ''} → ${data.masterUrl}`
+                  : (data.nodesTotal > 0 ? `主控端 (${data.nodesOnline ?? 0}/${data.nodesTotal} 在线)` : '单机模式 (暂无被控节点)')}</Badge>
+              )}
+            </div>
           </div>
+          {data.masterUrlInsecure && (
+            <div className="banner banner-bad" style={{ marginTop: 12 }}>
+              <AlertTriangle size={16} className="bad" style={{ flexShrink: 0 }} />
+              <span className="small">
+                已拒绝明文 HTTP 的 <code>PLATFORM_MASTER_URL</code>（仅允许 <code>https://</code> 或本地 loopback 地址），以防中间人篡改主控下发的 <code>admissionMode</code>；当前节点已退回单机/主控模式。
+              </span>
+            </div>
+          )}
         </Card>
       </div>
 
@@ -169,7 +182,7 @@ export function SettingsPage({ onLogout }: { onLogout: () => void }) {
               </div>
             </label>
             <p className="muted small">
-              选择「仅保留凭据摘要」时，中转不再缓存会话/工作区列表正文，但仍保留已配对手机的凭据摘要，以确保 <code>/blob/*</code> 鉴权正常工作。
+              选择「仅保留凭据摘要」时，中转不再缓存会话/工作区列表正文，但仍保留已配对手机的凭据摘要，以确保 <code>/blob/*</code> 鉴权正常工作。<code>0x17</code> 同步帧同时支持标准 JSON 列表与端到端加密 <code>env</code> 密封信封，且凭据吊销即使在同步正文被拒绝时也会立即生效。
             </p>
             <label>慢隧道回退阈值 (ms，0 = 仅断线时兜底)
               <div className="btn-row">

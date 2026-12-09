@@ -1,4 +1,4 @@
-import { ctEq, sha256Hex } from './protocol'
+import { ctEq, isSecureMasterUrl, sha256Hex } from './protocol'
 import { buildOtpAuthUri, genRecoveryCodes, genTotpSecret, renderQrSvg, verifyTotpStep } from './totp'
 import type { MirrorStore } from './mirror'
 import type { OtaStore } from './ota'
@@ -130,7 +130,9 @@ export class Admin {
     const raw = Number(this.setting('heartbeat_ms', this.env.TUNNEL_HEARTBEAT_MS ?? '40000'))
     return Number.isFinite(raw) && raw >= 10_000 ? Math.min(Math.floor(raw), 60_000) : 40_000
   }
-  get isSlave() { return Boolean(this.env.PLATFORM_MASTER_URL?.trim()) }
+  get masterUrlRaw() { return (this.env.PLATFORM_MASTER_URL ?? '').trim() }
+  get masterUrlInsecure() { return Boolean(this.masterUrlRaw) && !isSecureMasterUrl(this.masterUrlRaw) }
+  get isSlave() { return Boolean(this.masterUrlRaw) && isSecureMasterUrl(this.masterUrlRaw) }
   get isModeControlled() { return this.isSlave && this.setting('master_manages_mode') === '1' }
 
   audit(actor: string, action: string, target = '', detail = '') {
@@ -162,6 +164,28 @@ export class Admin {
   }
 
   // ---- admission & devices ----
+  /**
+   * Read-only admission check at WebSocket handshake (aligned with upstream v0.1.34
+   * `check_admission(license, device_id)`): validates license status/expiry, and if
+   * `x-dsh-device` is provided, requires that device to be actively bound without
+   * creating new device bindings during handshake.
+   */
+  admitHandshake(license: string, deviceId = ''): string | null {
+    if (this.mode !== 'restricted') return null
+    if (!license.trim()) return 'this relay requires a license code'
+    const code = normLicense(license)
+    const l = this.sql.exec('SELECT id,status,expires_at FROM licenses WHERE code=?', code).toArray()[0]
+    if (!l) return 'invalid license code'
+    if (l.status !== 'active') return 'license revoked'
+    if (l.expires_at && Number(l.expires_at) < Date.now()) return 'license expired'
+    const dev = deviceId.trim()
+    if (dev) {
+      const existing = this.sql.exec('SELECT status FROM license_devices WHERE license_id=? AND device_id=?', l.id, dev).toArray()[0]
+      if (!existing || existing.status !== 'active') return 'device not bound'
+    }
+    return null
+  }
+
   admit(license: string, instance = ''): string | null {
     if (this.mode !== 'restricted') return null
     if (!license.trim()) return 'this relay requires a license code'
@@ -474,6 +498,8 @@ export class Admin {
         role: this.isSlave ? 'slave' : 'master',
         claimCodeSet: Boolean(this.env.PLATFORM_CLAIM_CODE?.trim()),
         masterUrl: this.env.PLATFORM_MASTER_URL ?? '',
+        masterUrlInsecure: this.masterUrlInsecure,
+        tunnelAuth: this.env.TUNNEL_REGISTER_SECRET ? 'secret' : 'none',
         masterLastReportAt: Number(this.setting('master_last_report_at', '0')) || null,
         masterLastError: this.setting('master_last_error'),
         reportIntervalSeconds: Math.max(30, Number(this.env.PLATFORM_REPORT_INTERVAL_SECONDS) || 300),
@@ -759,9 +785,14 @@ export class Admin {
       return json(200, { enabled: !!this.env.BLOB, items: live.ota.listReleases() })
     }
     if (route === '/ota/publish' && method === 'POST') {
-      const res = await live.ota.handlePublish(req, url, true)
-      if (res.ok) this.audit(me, 'ota.publish', `${url.searchParams.get('platform')}/${url.searchParams.get('channel')}/${url.searchParams.get('version')}`)
-      return res
+      return live.ota.handlePublish(req, url, true, info => {
+        this.audit(
+          me,
+          'ota.publish',
+          `${info.platform}/${info.channel}/${info.version}`,
+          `sha256=${info.sha256} signature=${info.signaturePresent ? 'present' : 'none'} keyId=${info.keyId}${info.ip ? ` ip=${info.ip}` : ''}`,
+        )
+      })
     }
     m = /^\/ota\/([^/]+)$/.exec(route)
     if (m && method === 'DELETE') {
@@ -1016,11 +1047,13 @@ export class Admin {
         mirrorFallbackMs: this.mirrorFallbackMs,
         heartbeatMs: this.heartbeatMs,
         registerSecretSet: !!this.env.TUNNEL_REGISTER_SECRET,
+        tunnelAuth: this.env.TUNNEL_REGISTER_SECRET ? 'secret' : 'none',
         r2Enabled: !!this.env.BLOB,
         otaTokenSet: !!this.env.PLATFORM_OTA_CONTROL_TOKEN,
         role: this.isSlave ? 'slave' : 'master',
         claimCodeSet: Boolean(this.env.PLATFORM_CLAIM_CODE?.trim()),
         masterUrl: this.env.PLATFORM_MASTER_URL ?? '',
+        masterUrlInsecure: this.masterUrlInsecure,
         nodeName: this.env.PLATFORM_NODE_NAME ?? '',
         masterTokenSet: Boolean(this.env.PLATFORM_MASTER_TOKEN?.trim()),
         nodesTotal,

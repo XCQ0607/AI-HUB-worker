@@ -166,7 +166,7 @@ label.chk-row { flex-direction: row; align-items: center; gap: 8px; color: var(-
 .t-mir { grid-template-columns: 1.6fr 1fr .6fr .7fr .8fr 50px; }
 .t-blob { grid-template-columns: 1.8fr .6fr .8fr .9fr 50px; }
 .t-push { grid-template-columns: 1.3fr 1.1fr .6fr 1.1fr .8fr 80px; }
-.t-ota { grid-template-columns: 1.2fr .7fr .7fr 1.2fr .8fr 80px; }
+.t-ota { grid-template-columns: 1.15fr .65fr .65fr 1.15fr 1.1fr .8fr 76px; }
 .t-aud { grid-template-columns: 1.1fr .9fr 1.2fr 1.2fr 1.1fr; }
 .t-wh { grid-template-columns: 26px 1.2fr .8fr 1.4fr .7fr .8fr 110px; }
 .t-top { grid-template-columns: 1.5fr .7fr 1fr; }
@@ -186,6 +186,8 @@ label.chk-row { flex-direction: row; align-items: center; gap: 8px; color: var(-
 .feed-target { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; font-size: 12px; }
 
 .banner { display: flex; align-items: center; gap: 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-size: 13px; }
+.banner-warn { background: color-mix(in srgb, var(--warn) 10%, var(--panel-2)); border-color: color-mix(in srgb, var(--warn) 38%, var(--line)); }
+.banner-bad { background: color-mix(in srgb, var(--bad) 10%, var(--panel-2)); border-color: color-mix(in srgb, var(--bad) 38%, var(--line)); }
 .probe-bar { margin-top: 12px; display: flex; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; flex-wrap: wrap; }
 
 .mirror-meta { display: flex; gap: 18px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
@@ -265,9 +267,10 @@ label.chk-row { flex-direction: row; align-items: center; gap: 8px; color: var(-
 @media (min-width: 641px) and (max-width: 1050px) {
   .table { overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 4px; }
   .tr.t-lic { min-width: 780px; }
+  .tr.t-ota { min-width: 760px; }
   .tr.t-wh { min-width: 720px; }
   .tr.t-tun { min-width: 700px; }
-  .tr.t-push, .tr.t-ota, .tr.t-mir, .tr.t-aud { min-width: 640px; }
+  .tr.t-push, .tr.t-mir, .tr.t-aud { min-width: 640px; }
 }
 
 /* Mobile Card-List Layout (<640px): eliminates horizontal table overflow */

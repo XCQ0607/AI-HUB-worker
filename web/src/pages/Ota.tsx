@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Package, RefreshCw, Search, Trash2, Upload } from 'lucide-react'
+import { Package, RefreshCw, Search, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { api, ago, bytes, shortId, uploadBinary } from '../api'
 import { Badge, Card, ConfirmDialog, CopyBtn, EmptyState, Modal, Pagination, platformTone, Select, SortState, SortTh, useToast } from '../components/ui'
 
@@ -20,6 +20,8 @@ export function Ota() {
   const [platform, setPlatform] = useState('win32')
   const [channel, setChannel] = useState('stable')
   const [version, setVersion] = useState('')
+  const [signature, setSignature] = useState('')
+  const [keyId, setKeyId] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
   const [delItem, setDelItem] = useState<any | null>(null)
@@ -38,6 +40,8 @@ export function Ota() {
     setPlatform('win32')
     setChannel('stable')
     setVersion('')
+    setSignature('')
+    setKeyId('')
     setFile(null)
   }
 
@@ -66,6 +70,10 @@ export function Ota() {
     setBusy(true)
     try {
       const params = new URLSearchParams({ platform: plat, channel: chan, version: ver })
+      const sig = signature.trim()
+      const kid = keyId.trim()
+      if (sig) params.set('signature', sig)
+      if (kid) params.set('key_id', kid)
       await uploadBinary(`/ota/publish?${params}`, file)
       toast('OTA 包已发布到 R2', 'success')
       closePublish(); load()
@@ -76,7 +84,7 @@ export function Ota() {
 
   return (
     <div className="stack">
-      <Card title="插件 OTA" subtitle="托管插件完整包（.tar.gz）；宿主按平台与渠道拉取最新版本并校验 SHA-256"
+      <Card title="插件 OTA" subtitle="托管插件完整包（.tar.gz）；宿主按平台与渠道拉取最新版本，并校验 SHA-256 与 Ed25519 签名"
         action={
           <div className="btn-row">
             <Badge tone={enabled ? 'ok' : 'warn'}>{enabled ? 'R2 已绑定' : '未绑定 R2'}</Badge>
@@ -91,7 +99,7 @@ export function Ota() {
         ) : (() => {
           const filtered = items
             .filter(r => platFilter === 'all' || r.platform === platFilter)
-            .filter(r => !q.trim() || `${r.platform} ${r.channel} ${r.version} ${r.sha256}`.toLowerCase().includes(q.trim().toLowerCase()))
+            .filter(r => !q.trim() || `${r.platform} ${r.channel} ${r.version} ${r.sha256} ${r.keyId ?? ''}`.toLowerCase().includes(q.trim().toLowerCase()))
             .sort((a, b) => {
               const m = sort.dir === 'asc' ? 1 : -1
               if (sort.field === 'size' || sort.field === 'created') return (a[sort.field] - b[sort.field]) * m
@@ -105,7 +113,7 @@ export function Ota() {
               <div className="toolbar">
                 <div className="search-box">
                   <Search size={14} className="muted" />
-                  <input placeholder="搜索版本号 / 渠道 / SHA-256…" value={q} onChange={e => { setQ(e.target.value); setPage(1) }} />
+                  <input placeholder="搜索版本号 / 渠道 / SHA-256 / 密钥标识…" value={q} onChange={e => { setQ(e.target.value); setPage(1) }} />
                 </div>
                 <Select
                   value={platFilter}
@@ -121,6 +129,7 @@ export function Ota() {
                     <SortTh label="版本" field="version" sort={sort} onSort={setSort} />
                     <SortTh label="大小" field="size" sort={sort} onSort={setSort} />
                     <span>SHA-256</span>
+                    <span>签名</span>
                     <SortTh label="发布时间" field="created" sort={sort} onSort={setSort} />
                     <span />
                   </div>
@@ -132,6 +141,16 @@ export function Ota() {
                         <code data-label="版本">v{r.version}</code>
                         <span data-label="大小">{bytes(r.size)}</span>
                         <span data-label="SHA-256"><span className="mono-cell"><code title={r.sha256}>{shortId(r.sha256, 14)}</code><CopyBtn value={r.sha256} label="SHA-256" /></span></span>
+                        <span data-label="签名">
+                          {r.signature ? (
+                            <span className="mono-cell">
+                              <Badge tone="ok" icon={<ShieldCheck size={11} />}>已签名{r.keyId ? ` · ${r.keyId}` : ''}</Badge>
+                              <CopyBtn value={r.signature} label="Ed25519 签名" />
+                            </span>
+                          ) : (
+                            <Badge tone="warn" title="未附带 Ed25519 签名，开启验签的客户端将拒装">未签名</Badge>
+                          )}
+                        </span>
                         <span className="muted" data-label="发布时间">{ago(r.created)}</span>
                         <span className="actions">
                           <CopyBtn value={dl} label="下载地址" />
@@ -156,7 +175,7 @@ export function Ota() {
       }>
         <div className="form">
           <div className="banner">
-            <span className="small">平台与渠道仅支持字母、数字、<code>_</code>、<code>-</code>（1–32 字符）；同平台渠道下按 SemVer 版本号自动选取最新版本。</span>
+            <span className="small">平台与渠道仅支持字母、数字、<code>_</code>、<code>-</code>（1–32 字符）；同平台渠道下按 SemVer 版本号自动选取最新版本。签名留空仍可发布，但新版客户端开启签名校验时需填写 Ed25519 签名。</span>
           </div>
           <div className="form-2">
             <label>平台 (platform)<input value={platform} onChange={e => setPlatform(e.target.value)} placeholder="win32 / darwin / linux" /></label>
@@ -167,6 +186,18 @@ export function Ota() {
             <input type="file" accept=".gz,.tgz,application/gzip" onChange={e => setFile(e.target.files?.[0] ?? null)} />
           </label>
           {file && <p className={`small ${file.size > MAX_OTA_BYTES ? 'bad' : 'muted'}`}>已选文件：{file.name}（{bytes(file.size)}{file.size > MAX_OTA_BYTES ? ' · 超过 32 MB 上限' : ''}）</p>}
+          <label>Ed25519 签名 (signature，可选，Base64)
+            <textarea
+              className="mono"
+              rows={2}
+              value={signature}
+              onChange={e => setSignature(e.target.value)}
+              placeholder="对 version/platform/channel/sha256/packageUrl 的 Base64 签名"
+            />
+          </label>
+          <label>密钥标识 (key_id，可选)
+            <input value={keyId} onChange={e => setKeyId(e.target.value)} placeholder="例如 release-2026" />
+          </label>
         </div>
       </Modal>
 
