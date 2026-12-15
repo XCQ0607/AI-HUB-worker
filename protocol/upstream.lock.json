@@ -1,7 +1,7 @@
 {
   "upstream": "WNLUO/dsh-mobile-server",
-  "commit": "ac4b02eaae4ccb9a7e2e8e3d6bfe3c8a997bbc37",
-  "relayVersion": "0.1.34",
+  "commit": "388419d56da50f49c0e425aeac374d4eccbee448",
+  "relayVersion": "0.1.35",
   "headerLen": 9,
   "mobilePrefix": "/api/mobile/v1/",
   "ownedPaths": [
@@ -45,6 +45,7 @@
     "revokeAllAck": "0x19",
     "migrate": "0x1c",
     "blobPut": "0x1d",
-    "blobDelete": "0x1e"
+    "blobDelete": "0x1e",
+    "blobOffsetQuery": "0x1f"
   }
 }

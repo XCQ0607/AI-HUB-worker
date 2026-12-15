@@ -1,8 +1,8 @@
 // AUTO-GENERATED from protocol/upstream.lock.json — DO NOT EDIT.
-// Upstream: WNLUO/dsh-mobile-server@ac4b02eaae4ccb9a7e2e8e3d6bfe3c8a997bbc37 (relay v0.1.34)
+// Upstream: WNLUO/dsh-mobile-server@388419d56da50f49c0e425aeac374d4eccbee448 (relay v0.1.35)
 
-export const UPSTREAM_COMMIT = 'ac4b02eaae4ccb9a7e2e8e3d6bfe3c8a997bbc37'
-export const UPSTREAM_RELAY_VERSION = '0.1.34'
+export const UPSTREAM_COMMIT = '388419d56da50f49c0e425aeac374d4eccbee448'
+export const UPSTREAM_RELAY_VERSION = '0.1.35'
 
 export const T = {
   register: 0x01,
@@ -33,6 +33,7 @@ export const T = {
   migrate: 0x1c,
   blobPut: 0x1d,
   blobDelete: 0x1e,
+  blobOffsetQuery: 0x1f,
 } as const
 
 export const HEADER_LEN = 9

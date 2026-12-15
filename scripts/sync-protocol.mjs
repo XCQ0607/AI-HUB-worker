@@ -52,8 +52,8 @@ function validateLock(lock) {
   const seenOpcodes = new Map()
   for (const [k, raw] of frameEntries) {
     const v = parseHexOrNum(raw)
-    if (!Number.isInteger(v) || v < 0x01 || v > 0x1e) {
-      problems.push(`帧类型操作码超出允许范围 (0x01–0x1E): ${k} = ${raw}`)
+    if (!Number.isInteger(v) || v < 0x01 || v > 0x1f) {
+      problems.push(`帧类型操作码超出允许范围 (0x01–0x1F): ${k} = ${raw}`)
     } else if (seenOpcodes.has(v)) {
       problems.push(`帧类型操作码重复 (0x${v.toString(16).padStart(2, '0')}): ${seenOpcodes.get(v)} 与 ${k}`)
     } else {

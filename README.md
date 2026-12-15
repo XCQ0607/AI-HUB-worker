@@ -9,14 +9,14 @@
   [![TypeScript](https://img.shields.io/badge/TypeScript-5.6+-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
   [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
   [![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
-  [![Protocol](https://img.shields.io/badge/Protocol-v2%20(0x01--0x1E)-10B981)](./worker/src/protocol.ts)
+  [![Protocol](https://img.shields.io/badge/Protocol-v2%20(0x01--0x1F)-10B981)](./worker/src/protocol.ts)
   [![GitHub stars](https://img.shields.io/github/stars/XCQ0607/AI-HUB-worker?style=flat&logo=github)](https://github.com/XCQ0607/AI-HUB-worker/stargazers)
   [![GitHub last commit](https://img.shields.io/github/last-commit/XCQ0607/AI-HUB-worker?logo=github)](https://github.com/XCQ0607/AI-HUB-worker/commits/main)
 </div>
 
 上游 [WNLUO/dsh-mobile-server](https://github.com/WNLUO/dsh-mobile-server) 用 Rust 实现中转，需要一台常驻服务器并自行处理证书与端口暴露。本项目把中转层改写为 Cloudflare Workers + Durable Objects：不需要自有服务器、公网 IP 或证书，可在 Cloudflare 免费额度内运行。
 
-配套内容：React 管理控制台、7 平台 Webhook 推送桥接、TOTP 两步验证、24 小时流量遥测、一键部署脚本。隧道协议与官方 [dsh-mobile-plugin](https://github.com/WNLUO/dsh-mobile-plugin)（桌面插件）及手机 App 的 v2 实现（`0x01`–`0x1E`）保持一致，可直接对接。
+配套内容：React 管理控制台、7 平台 Webhook 推送桥接、TOTP 两步验证、24 小时流量遥测、一键部署脚本。隧道协议与官方 [dsh-mobile-plugin](https://github.com/WNLUO/dsh-mobile-plugin)（桌面插件）及手机 App 的 v2 实现（`0x01`–`0x1F`）保持一致，可直接对接。
 
 ```
 手机 App (HTTP / SSE / WS, X-Dsh-Instance) ─┐
@@ -45,9 +45,9 @@
 
 | 能力 | 说明 |
 | --- | --- |
-| 协议 v2（`0x01`–`0x1E`） | `register` / HTTP / SSE 流式 / 手机 WS 桥接 / 心跳 / `cancel` / `pause` / `resume` |
+| 协议 v2（`0x01`–`0x1F`） | `register` / HTTP / SSE 流式 / 手机 WS 桥接 / 心跳 / `cancel` / `pause` / `resume` / `0x1F` 分片续传查询 |
 | 多宿主分发 | 按 `X-Dsh-Instance` 分发；仅 `/api/mobile/v1/pair` 在单宿主时兜底 |
-| 连接护栏 | SSE 单设备上限 3（按凭据 SHA-256 计配额）、单隧道 pending 上限 256、实例号上限 128 字节；同实例重连自动顶替旧连接 |
+| 连接护栏 | SSE 单设备上限 3（按凭据 SHA-256 计配额）、单隧道 pending 上限 256、实例号上限 128 字节；同实例重连自动顶替旧连接；支持可选公用中转按设备限流与业务空闲断链（`PUBLIC_RELAY_LIMITS`） |
 
 ### 准入与分发
 
@@ -64,7 +64,7 @@
 | 能力 | 说明 |
 | --- | --- |
 | 离线镜像（`0x17`） | DO SQLite 热缓存 + 变更落盘；支持明文清单与端到端 `env` 密文信封透传，正文被拒时仍刷新凭据摘要 |
-| 历史密文（`0x1D` / `0x1E`） | R2 存储宿主端到端加密后的密文，7 天 TTL 淘汰，中转不持有密钥 |
+| 历史密文（`0x1D`–`0x1F`） | R2 存储宿主端到端加密后的密文，支持 `0x1F` offset 查询断点续传（30 分钟上传 TTL）与 7 天存储 TTL 淘汰，中转不持有密钥 |
 | Webhook 告警 | Bark / Telegram / 飞书 / 钉钉 / 企业微信 / Discord / 自定义 HMAC；断线、旧版本、登录爆破三类事件，带冷却与 SSRF 防护 |
 
 ### 控制台
@@ -255,6 +255,9 @@ Worker 入口代码在全球边缘节点自动就近执行；真正有区域归�
 | `ADMIN_TOKEN` | 管理 API Bearer 令牌（建议 ≥ 16 位）；留空时首次部署随机生成 24 字节 Base64URL 令牌并回填 |
 | `TUNNEL_REGISTER_SECRET` | 设置后，宿主插件须配置相同的 `registerSecret` 才能注册隧道（作为 Secret 存储） |
 | `TUNNEL_HEARTBEAT_MS` | 宿主心跳间隔（毫秒），默认 `40000`，范围 `10000`–`60000` |
+| `PUBLIC_RELAY_LIMITS` | 公用中转治理开关（`1` 开启，默认关闭）；开启后启用按设备令牌桶限流与业务帧空闲断链，也可在控制台实时切换 |
+| `PUBLIC_RELAY_BYTES_PER_SEC` | 开启 `PUBLIC_RELAY_LIMITS` 时单设备上下行合计带宽（字节/秒），默认 `125000`（约 1 Mbps） |
+| `PUBLIC_RELAY_IDLE_TIMEOUT_MS` | 开启 `PUBLIC_RELAY_LIMITS` 时业务帧空闲断链阈值（毫秒，不含 `PING`/`PONG`），默认 `300000`（5 分钟） |
 | `ENABLE_R2` / `R2_BUCKET` | `1` 时自动创建并绑定 R2 桶（默认 `ai-hub-blob`，用于历史密文与 OTA）；设为 `0` 或账号未开通 R2 时跳过 |
 | `ADMISSION_MODE` | `open`（默认）/ `restricted`，部署后也可在控制台实时切换 |
 | `MIN_PLUGIN_VERSION` | 如 `0.5.80`；低于此版本的插件注册时返回 `plugin_too_old` |
@@ -319,9 +322,9 @@ Worker 入口代码在全球边缘节点自动就近执行；真正有区域归�
 
 ## 与上游协议的差异
 
-与 [WNLUO/dsh-mobile-server](https://github.com/WNLUO/dsh-mobile-server)（基线 `v0.1.34`，commit `ac4b02ea`）在隧道线协议上保持兼容，架构层面按 Workers / DO 运行时做了调整。
+与 [WNLUO/dsh-mobile-server](https://github.com/WNLUO/dsh-mobile-server)（基线 `v0.1.35`，commit `388419d5`）在隧道线协议上保持兼容，架构层面按 Workers / DO 运行时做了调整。
 
-**协议一致**：`HEADER_LEN = 9`、28 个在役二值帧指令（`0x01`–`0x1E`，`0x1A` / `0x1B` 离线推送帧已按上游 `v0.1.32` 退役）一致，无 `0x1F+` 私有指令；CI 运行 `npm run protocol:check` 校验锁文件与生成代码，防漂移。
+**协议一致**：`HEADER_LEN = 9`、29 个在役二值帧指令（`0x01`–`0x1F`，`0x1A` / `0x1B` 离线推送帧已按上游 `v0.1.32` 退役，`0x1F blobOffsetQuery` 已按 `v0.1.35` 同步）一致，无 `0x20+` 私有指令；CI 运行 `npm run protocol:check` 校验锁文件与生成代码，防漂移。
 
 ### 已跟进的上游行为
 
@@ -332,19 +335,21 @@ Worker 入口代码在全球边缘节点自动就近执行；真正有区域归�
 | `0x0C wsError` 在 `id=0` 时表示中转拒绝，可带 `code` | 返回 `bad_register_secret` / `plugin_too_old` / `instance_mismatch` / `instance_id_too_long` / `too_many_tunnels` |
 | `0x0F wsClose` 的载荷为 2 字节 code + 可选 UTF-8 reason | 已解析并透传给手机侧 |
 | `0x17 sync` 支持 `env` 密文信封透传，且正文被拒时仍刷新 `creds` | `mirror.ts` 原样透传字符串/含 `env` 对象信封，坏正文不冻结设备吊销 |
+| `0x1F blobOffsetQuery` 与分片上传 offset 保留 / 续传（30 分钟 TTL） | `hub.ts` 同 id 借用 `0x1D` 回 `query:true` 进度；非法片不销毁已有进度，提交后保留 `done:true` 供查询 |
+| `PUBLIC_RELAY_LIMITS` 公用中转按设备限流与业务空闲断链（默认关） | `protocol.ts` + `hub.ts` + `admin.ts` + 控制台设置页完整支持令牌桶限速与 5 分钟空闲治理 |
 | OTA `/publish` & `/latest` 支持 `signature` / `key_id` 与发布审计 | `ota.ts` 落库并原样回传签名（中转不验签），控制面与面板发布均记审计日志 |
 | 隧道握手准入校验 `x-dsh-device`、SSE 配额按凭据 SHA-256 计算、主控仅认 HTTPS/回环 | `hub.ts` / `admin.ts` / `protocol.ts` 全面对齐上游 `v0.1.34` 安全审计加固 |
 | `stripDeployPrefix` 优先按 `MOBILE_PREFIX` 切分，避免被 `/status` 等短路径抢答 | `protocol.ts` 逻辑与上游一致 |
 
 ### 分片上传与镜像兜底
 
-上游 `v0.1.28`–`v0.1.34` 引入的能力已对齐，实现位置在 `worker/src/hub.ts` 与 `worker/src/mirror.ts`：
+上游 `v0.1.28`–`v0.1.35` 引入的能力已对齐，实现位置在 `worker/src/hub.ts` 与 `worker/src/mirror.ts`：
 
-**分片上传（`0x02` + `0x1D`）**。绑定 R2 时，`registered` 帧附带 `blobUpload: { maxChunkBytes: 49152, maxBlobBytes: 67108864 }`，宿主据此启用分片；未绑定 R2 时不下发该字段，宿主自动回退到旧 `blobPut id=0` 整包语义（单条上限 5 MiB）。
+**分片上传与断点续传（`0x02` + `0x1D` + `0x1F`）**。绑定 R2 时，`registered` 帧附带 `blobUpload: { maxChunkBytes: 49152, maxBlobBytes: 67108864 }`，宿主据此启用分片；未绑定 R2 时不下发该字段，宿主自动回退到旧 `blobPut id=0` 整包语义（单条上限 5 MiB）。
 
-分片仍用 `0x1D`，宿主以非零 `u32` 递增 id 标识上传，每条隧道最多一条在途上传。首片携带 `{scope, key, creds, offset: 0, total, final, cipher}`，后续片只需 `{offset, total, final, cipher}`；中转以相同 type/id 回 `{ok, nextOffset, done}`。校验规则与上游一致：每片从上次确认的 `nextOffset` 续传、解码后非空且不超过 `maxChunkBytes`、非尾片满足 `offset + 片长 < total` 且 `final:false`、尾片满足 `offset + 片长 === total` 且 `final:true`。
+分片仍用 `0x1D`，宿主以非零 `u32` 递增 id 标识上传，每条隧道最多一条在途上传。首片携带 `{scope, key, creds, offset: 0, total, final, cipher}`，后续片只需 `{offset, total, final, cipher}`；中转以相同 type/id 回 `{ok, nextOffset, done}`。宿主开启新一轮上传前可先发 `0x1F blobOffsetQuery` 查询已确认进度，中转用 `0x1D` 同 id 返回 `{query: true, ok: true, id, scope, key, offset, total, done}`（无进度时 `ok: false`）。
 
-失败时丢弃临时上传，旧完整 blob 保持可读，宿主以新 id 从零重推；片间空闲超过 90 秒由 `alarm()` 回收。超过 5 MiB 的密文按 R2 multipart 5 MiB 等长分片流式写入，单条上限 64 MiB，不占用大量 DO 内存。
+非法片只返回 `ok: false` 而不销毁已确认进度；片间空闲不再回收上传，改为从创建时刻起算 30 分钟 TTL 由 `alarm()` 定时清扫，尾片提交后保留 `done: true` 供查询（断线或 `0x1E blobDelete` 删到对应 key 时立即清理）。超过 5 MiB 的密文按 R2 multipart 5 MiB 等长分片流式写入，单条上限 64 MiB，不占用大量 DO 内存。
 
 **上游 5xx 镜像回退**。可缓存的列表读请求（`mirror.parseRead` 命中）在收到上游 5xx 时，于写出响应头之前改用自己的旧镜像响应，返回 `200` + `x-dsh-relay-mirror: stale`，并取消上游请求。与弱网超时回退的区别是本路径不等待：上游已经明确失败。`fresh`、分页、归档、写操作、无缓存及凭据无效的请求仍保留原 5xx 响应。
 
@@ -354,6 +359,7 @@ Worker 入口代码在全球边缘节点自动就近执行；真正有区域归�
 - `MAX_BLOB_TOTAL_BYTES`（上游默认 512 MB 全局淘汰）：本仓库按实例 256 MiB + 7 天 TTL 淘汰，全局上限交给 R2 自身配额。
 - `MIRROR_FALLBACK_MS` 默认 `0`（上游 `2500`）：默认只在宿主断线时兜底，弱网兜底需显式开启。
 - `TUNNEL_SECRET_AUTOGEN`：Workers 无本地磁盘持久化密钥文件，注册密钥统一通过 `env.json` / Wrangler Secret（`TUNNEL_REGISTER_SECRET`）配置。
+- `QUIC_PILOT`：上游在 UDP 端口旁挂裸 QUIC 试点（默认关闭）；Cloudflare Workers 不支持监听原始 UDP 套接字，客户端按协议 3 秒自动回落 WSS。
 
 **压缩响应透传**：`hub.ts` 在构造透传流时，对已带 `content-encoding` 的上游响应启用 `encodeBody: 'manual'`（外层 Worker 保持默认 `automatic`，以匹配 `DO.fetch()` 跨边界自动解压语义），避免二次压缩导致首次配对 `HTTP 200` 解析失败。
 

@@ -2,6 +2,15 @@
 
 All notable changes to **AI-HUB-worker** (`XCQ0607/AI-HUB-worker`) will be documented in this file.
 
+## v1.0.3 (2026-12-15)
+
+### 上游 v0.1.35 协议与连接治理同步
+
+- **同步上游 `WNLUO/dsh-mobile-server` 至 `388419d5`（relay `v0.1.35`）**：放宽 `scripts/sync-protocol.mjs` 操作码上限至 `0x1F`，同步新增帧类型 `blobOffsetQuery (0x1F)` 至 `protocol/upstream.lock.json` 与 `worker/src/protocol.generated.ts`。
+- **分片上传 `0x1F` offset 查询与断点续传**：`Hub` 新增 `0x1F blobOffsetQuery` 处理（复用 `0x1D` 同 id 回 `query: true` 进度）；临时上传由 90 秒片间空闲回收改为创建时刻起算 30 分钟 TTL；非法片只回 `ok: false` 而不销毁已有进度，提交后保留 `done: true` 供查询，`0x1E blobDelete` 命中在途 key 时同步清理。
+- **公用中转按设备限流与业务空闲治理（`PUBLIC_RELAY_LIMITS`，默认关闭）**：新增 `TokenBucket` 按实例读写同桶限速（默认 `125000` 字节/秒 ≈ 1 Mbps，控制帧与心跳不占额，重连继承余量，超额仅拒当前流不关隧道）及业务帧空闲断链（默认 `300000` 毫秒 = 5 分钟，`PING`/`PONG` 不刷新）；支持 `env.json`、`scripts/deploy.mjs` 与控制台「系统设置」实时切换与调参。
+- **文档更新**：同步更新 `README.md`、`env-template.json` 与 `.github/workflows/upstream-watch.yml`。
+
 ## v1.0.2 (2026-12-09)
 
 ### 上游 v0.1.33 – v0.1.34 协议与安全同步

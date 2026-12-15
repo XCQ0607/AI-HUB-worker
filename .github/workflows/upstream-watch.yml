@@ -187,7 +187,7 @@ jobs:
               "### 协议变更明细",
               ...(r.changes && r.changes.length
                 ? r.changes.map(c => `- ${c}`)
-                : ["- ✅ 帧类型（`0x01`–`0x1E`）、`HEADER_LEN`、`OWNED_PATHS` 等协议常量无变化。"]),
+                : ["- ✅ 帧类型（`0x01`–`0x1F`）、`HEADER_LEN`、`OWNED_PATHS` 等协议常量无变化。"]),
               "",
               "### 自动检查状态",
               "- `npm run protocol:check`: ✅ 通过",

@@ -124,3 +124,38 @@ export function isSecureMasterUrl(raw: string): boolean {
   }
   return false
 }
+
+/** Control frames exempt from per-device bandwidth rate limiting (aligned with upstream v0.1.35). */
+export function isControlFrame(type: number): boolean {
+  return type === T.httpCancel || type === T.httpPause || type === T.httpResume || type === T.wsClose || type === T.ping || type === T.pong
+}
+
+/**
+ * Per-device token bucket (upstream v0.1.35 `TokenBucket` port):
+ * shared across both read and write directions for a single instance; refills linearly at `ratePerSec`
+ * up to `capacity` (= 1 second burst). Returns false without deducting when insufficient.
+ */
+export class TokenBucket {
+  tokens: number
+  lastMs: number
+
+  constructor(capacity: number, nowMs = Date.now()) {
+    this.tokens = Math.max(0, capacity)
+    this.lastMs = nowMs
+  }
+
+  tryTake(bytes: number, ratePerSec: number, capacity: number, nowMs = Date.now()): boolean {
+    if (bytes <= 0) return true
+    if (nowMs > this.lastMs) {
+      const elapsedMs = nowMs - this.lastMs
+      const refill = (elapsedMs * ratePerSec) / 1000
+      this.tokens = Math.min(capacity, this.tokens + refill)
+      this.lastMs = nowMs
+    }
+    if (bytes <= this.tokens) {
+      this.tokens -= bytes
+      return true
+    }
+    return false
+  }
+}

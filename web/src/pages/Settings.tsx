@@ -9,6 +9,8 @@ export function SettingsPage({ onLogout }: { onLogout: () => void }) {
   const [minV, setMinV] = useState('')
   const [fallbackMs, setFallbackMs] = useState('0')
   const [heartbeatMs, setHeartbeatMs] = useState('40000')
+  const [rateBps, setRateBps] = useState('125000')
+  const [idleMs, setIdleMs] = useState('300000')
   const [curPw, setCurPw] = useState('')
   const [pw1, setPw1] = useState('')
   const [pw2, setPw2] = useState('')
@@ -42,6 +44,7 @@ export function SettingsPage({ onLogout }: { onLogout: () => void }) {
         api<any>('/auth/totp/status').catch(() => null),
       ])
       setData(s); setMinV(s.minVersion || ''); setFallbackMs(String(s.mirrorFallbackMs ?? 0)); setHeartbeatMs(String(s.heartbeatMs ?? 40000))
+      setRateBps(String(s.publicRelayBytesPerSec ?? 125000)); setIdleMs(String(s.publicRelayIdleTimeoutMs ?? 300000))
       setTokens(mt.items ?? [])
       if (tp) setTotp(tp)
     } catch (e: any) { toast(e.message, 'error') }
@@ -173,6 +176,33 @@ export function SettingsPage({ onLogout }: { onLogout: () => void }) {
       </div>
 
       <div className="two-col">
+        <Card title="公用中转限流与治理" subtitle="按设备令牌桶限速与业务帧空闲断链（对齐上游 PUBLIC_RELAY_LIMITS，默认关闭）"
+          action={<Badge tone={data.publicRelayLimits ? 'ok' : 'neutral'}>{data.publicRelayLimits ? '已开启' : '已关闭'}</Badge>}>
+          <div className="form">
+            <label>限流与治理开关
+              <div className="seg">
+                <button className={!data.publicRelayLimits ? 'active' : ''} onClick={() => save({ publicRelayLimits: false })}>关闭（不限速）</button>
+                <button className={data.publicRelayLimits ? 'active' : ''} onClick={() => save({ publicRelayLimits: true })}>开启公用中转治理</button>
+              </div>
+            </label>
+            <p className="muted small">
+              开启后：读写两侧共用按实例令牌桶（控制帧与心跳不占额，重连继承余量），超额仅拒当前流不关隧道；超过业务帧空闲时长（<code>PING</code>/<code>PONG</code> 不刷新）自动断开闲置隧道。
+            </p>
+            <label>单设备带宽上限 (字节/秒，默认 125000 ≈ 1 Mbps，当前约 {((Number(rateBps) || 125000) * 8 / 1_000_000).toFixed(2)} Mbps)
+              <div className="btn-row">
+                <input type="number" min={1024} max={100000000} value={rateBps} onChange={e => setRateBps(e.target.value)} />
+                <button className="btn-primary" onClick={() => save({ publicRelayBytesPerSec: Number(rateBps) || 125000 })}>保存</button>
+              </div>
+            </label>
+            <label>业务帧空闲断链阈值 (ms，30000–3600000，默认 300000 = 5 分钟，当前约 {((Number(idleMs) || 300000) / 60000).toFixed(1)} 分钟)
+              <div className="btn-row">
+                <input type="number" min={30000} max={3600000} value={idleMs} onChange={e => setIdleMs(e.target.value)} />
+                <button className="btn-primary" onClick={() => save({ publicRelayIdleTimeoutMs: Number(idleMs) || 300000 })}>保存</button>
+              </div>
+            </label>
+          </div>
+        </Card>
+
         <Card title="离线镜像策略" subtitle="宿主通过 0x17 帧同步会话与工作区快照">
           <div className="form">
             <label>正文缓存开关
@@ -193,6 +223,9 @@ export function SettingsPage({ onLogout }: { onLogout: () => void }) {
           </div>
         </Card>
 
+      </div>
+
+      <div className="two-col">
         <Card title="修改管理员密码" subtitle="需校验当前密码；修改后当前全部会话将失效并跳转重新登录">
           <div className="form">
             <label>当前密码<input type="password" autoComplete="current-password" value={curPw} onChange={e => setCurPw(e.target.value)} /></label>

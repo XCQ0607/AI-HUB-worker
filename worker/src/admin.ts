@@ -12,6 +12,9 @@ export interface AdminEnv {
   MIRROR_FALLBACK_MS?: string
   TUNNEL_HEARTBEAT_MS?: string
   TUNNEL_REGISTER_SECRET?: string
+  PUBLIC_RELAY_LIMITS?: string
+  PUBLIC_RELAY_BYTES_PER_SEC?: string
+  PUBLIC_RELAY_IDLE_TIMEOUT_MS?: string
   PLATFORM_MASTER_URL?: string
   PLATFORM_MASTER_TOKEN?: string
   PLATFORM_CLAIM_CODE?: string
@@ -129,6 +132,18 @@ export class Admin {
   get heartbeatMs() {
     const raw = Number(this.setting('heartbeat_ms', this.env.TUNNEL_HEARTBEAT_MS ?? '40000'))
     return Number.isFinite(raw) && raw >= 10_000 ? Math.min(Math.floor(raw), 60_000) : 40_000
+  }
+  get publicRelayLimits() {
+    const envDef = /^(1|true|yes)$/i.test((this.env.PUBLIC_RELAY_LIMITS ?? '').trim()) ? '1' : '0'
+    return this.setting('public_relay_limits', envDef) === '1'
+  }
+  get publicRelayBytesPerSec() {
+    const raw = Number(this.setting('public_relay_bytes_per_sec', this.env.PUBLIC_RELAY_BYTES_PER_SEC ?? '125000'))
+    return Number.isFinite(raw) && raw >= 1024 ? Math.min(Math.floor(raw), 100_000_000) : 125_000
+  }
+  get publicRelayIdleTimeoutMs() {
+    const raw = Number(this.setting('public_relay_idle_timeout_ms', this.env.PUBLIC_RELAY_IDLE_TIMEOUT_MS ?? '300000'))
+    return Number.isFinite(raw) && raw >= 30_000 ? Math.min(Math.floor(raw), 3_600_000) : 300_000
   }
   get masterUrlRaw() { return (this.env.PLATFORM_MASTER_URL ?? '').trim() }
   get masterUrlInsecure() { return Boolean(this.masterUrlRaw) && !isSecureMasterUrl(this.masterUrlRaw) }
@@ -1046,6 +1061,9 @@ export class Admin {
         mirrorEnabled: this.mirrorEnabled,
         mirrorFallbackMs: this.mirrorFallbackMs,
         heartbeatMs: this.heartbeatMs,
+        publicRelayLimits: this.publicRelayLimits,
+        publicRelayBytesPerSec: this.publicRelayBytesPerSec,
+        publicRelayIdleTimeoutMs: this.publicRelayIdleTimeoutMs,
         registerSecretSet: !!this.env.TUNNEL_REGISTER_SECRET,
         tunnelAuth: this.env.TUNNEL_REGISTER_SECRET ? 'secret' : 'none',
         r2Enabled: !!this.env.BLOB,
@@ -1084,6 +1102,18 @@ export class Admin {
       if (b.heartbeatMs !== undefined) {
         const ms = Math.max(10_000, Math.min(60_000, Math.floor(Number(b.heartbeatMs) || 40_000)))
         this.setSetting('heartbeat_ms', String(ms)); this.audit(me, 'settings.heartbeatMs', String(ms))
+      }
+      if (b.publicRelayLimits !== undefined) {
+        const v = b.publicRelayLimits ? '1' : '0'
+        this.setSetting('public_relay_limits', v); this.audit(me, 'settings.publicRelayLimits', v)
+      }
+      if (b.publicRelayBytesPerSec !== undefined) {
+        const bps = Math.max(1024, Math.min(100_000_000, Math.floor(Number(b.publicRelayBytesPerSec) || 125_000)))
+        this.setSetting('public_relay_bytes_per_sec', String(bps)); this.audit(me, 'settings.publicRelayBytesPerSec', String(bps))
+      }
+      if (b.publicRelayIdleTimeoutMs !== undefined) {
+        const ms = Math.max(30_000, Math.min(3_600_000, Math.floor(Number(b.publicRelayIdleTimeoutMs) || 300_000)))
+        this.setSetting('public_relay_idle_timeout_ms', String(ms)); this.audit(me, 'settings.publicRelayIdleTimeoutMs', String(ms))
       }
       return json(200, { ok: true })
     }

@@ -4,9 +4,10 @@ import { MirrorStore } from './mirror'
 import { OtaStore } from './ota'
 import { WebhookService } from './webhook'
 import {
-  T, b64uDecode, b64uEncode, cmpVersion, ctEq, decodeFrame, encodeFrame, forwardable,
-  isControlPlanePath, isSecureMasterUrl, jsonFrame, normalizePath, parseJson, presentedCredentials,
-  routedPath, sha256Hex, stripDeployPrefix, text, validCloseCode, type Frame,
+  HEADER_LEN, T, TokenBucket, b64uDecode, b64uEncode, cmpVersion, ctEq, decodeFrame, encodeFrame,
+  forwardable, isControlFrame, isControlPlanePath, isSecureMasterUrl, jsonFrame, normalizePath,
+  parseJson, presentedCredentials, routedPath, sha256Hex, stripDeployPrefix, text, validCloseCode,
+  type Frame,
 } from './protocol'
 
 export interface Env extends AdminEnv {
@@ -15,7 +16,7 @@ export interface Env extends AdminEnv {
   DO_LOCATION?: string
 }
 
-interface TAtt { kind: 'tunnel'; tid: string; reg: boolean; instance: string; version: string; license: string; ip: string; created: number; seen: number; saved: number }
+interface TAtt { kind: 'tunnel'; tid: string; reg: boolean; instance: string; version: string; license: string; ip: string; created: number; seen: number; saved: number; lastBiz?: number }
 interface PAtt { kind: 'phone'; id: number; instance: string; tid: string }
 interface Pend {
   tid: string; method: string; sse: boolean; device: string; created: number
@@ -25,10 +26,10 @@ interface Pend {
   instance: string; mirror: { kind: 'sessions' | 'workspaces'; rev: string } | null; creds: string[]
 }
 
-/** 每条隧道最多一条在途分片上传；断线或空闲超时后丢弃。 */
+/** 每条隧道最多一条在途分片上传；按创建时刻起算 30 分钟 TTL 清理，断线时立即丢弃。 */
 interface PendingUpload {
   id: number; instance: string; scope: string; key: string; creds: string
-  total: number; nextOffset: number; idleAt: number
+  total: number; nextOffset: number; expiresAt: number; done: boolean
   /** 已创建的 R2 multipart 会话；单条密文不超过一个 R2 分片时保持 null，最后直接 put。 */
   upload: R2MultipartUpload | null
   uploaded: R2UploadedPart[]
@@ -58,8 +59,8 @@ const MAX_BLOB_INLINE = 5 * 1024 * 1024
 const MAX_CHUNK_BYTES = 48 * 1024
 /** R2 multipart 的固定分片长度：除末片外必须等长且不小于 5 MiB，因此按此粒度攒块后上传。 */
 const R2_PART_BYTES = 5 * 1024 * 1024
-/** 分片上传在两片之间的空闲上限，超时丢弃未完成上传（量片间空闲，不是整份耗时）。 */
-const BLOB_UPLOAD_IDLE_MS = 90_000
+/** 临时分片上传从创建时刻起算的存活上限（30 分钟，对齐上游 v0.1.35 BLOB_TTL），片间空闲不再销毁进度。 */
+const BLOB_UPLOAD_TTL_MS = 30 * 60_000
 const NULL_BODY = new Set([101, 204, 205, 304])
 /** 镜像兜底响应的统一标记头：stale 表示这是旧列表，不是本次上游的真实结果。 */
 const STALE_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-dsh-relay-mirror': 'stale' } as const
@@ -96,6 +97,7 @@ export class Hub extends DurableObject<Env> {
   private unregTimeouts = 0
   private blobEvicted = 0
   private blobUploads = new Map<string, PendingUpload>()
+  private rateBuckets = new Map<string, TokenBucket>()
   private lastSlaveReport = 0
   private lastBlobSweep = 0
 
@@ -135,6 +137,43 @@ export class Hub extends DurableObject<Env> {
     }
   }
   private send(ws: WebSocket, frame: ArrayBuffer) { try { ws.send(frame) } catch { /* closed */ } }
+  /**
+   * 公用中转按设备限流（上游 v0.1.35 PUBLIC_RELAY_LIMITS，默认关）：
+   * 读写同桶、按实例 ID 跨重连继承余量、控制帧与心跳不占额。
+   */
+  private chargeDevice(instance: string, frameType: number, payloadBytes: number): boolean {
+    if (!this.admin.publicRelayLimits || !instance || isControlFrame(frameType)) return true
+    const rate = this.admin.publicRelayBytesPerSec
+    const now = Date.now()
+    let bucket = this.rateBuckets.get(instance)
+    if (!bucket) {
+      bucket = new TokenBucket(rate, now)
+      this.rateBuckets.set(instance, bucket)
+    }
+    return bucket.tryTake(HEADER_LEN + payloadBytes, rate, rate, now)
+  }
+  private rejectRateLimitedFrame(ws: WebSocket, att: TAtt, f: Frame) {
+    if (f.type === T.httpHead || f.type === T.httpChunk || f.type === T.httpEnd || f.type === T.httpError) {
+      const p = this.pending.get(f.id)
+      if (p && p.tid === att.tid) {
+        this.finishError(f.id, p, 'rate limited', 429)
+        this.send(ws, encodeFrame(T.httpCancel, f.id))
+      }
+      return
+    }
+    if (f.type === T.wsOpen || f.type === T.wsText || f.type === T.wsBinary) {
+      const phone = this.phoneById(f.id, att.tid)
+      if (phone) {
+        this.wsState.delete(f.id)
+        try { phone.close(1013, 'rate limited') } catch { /* */ }
+        const rb = enc.encode('rate limited')
+        const out = new Uint8Array(2 + rb.length)
+        new DataView(out.buffer).setUint16(0, 1013)
+        out.set(rb, 2)
+        this.send(ws, encodeFrame(T.wsClose, f.id, out))
+      }
+    }
+  }
   private async ensureAlarm(ms: number) {
     const cur = await this.ctx.storage.getAlarm()
     if (cur === null || cur > Date.now() + ms) await this.ctx.storage.setAlarm(Date.now() + ms)
@@ -267,7 +306,7 @@ export class Hub extends DurableObject<Env> {
     const att: TAtt = {
       kind: 'tunnel', tid: crypto.randomUUID(), reg: false, instance: '', version: '',
       license: req.headers.get('x-dsh-license') ?? '', ip: req.headers.get('cf-connecting-ip') ?? '',
-      created: now, seen: now, saved: now,
+      created: now, seen: now, saved: now, lastBiz: now,
     }
     server.serializeAttachment(att)
     await this.ensureAlarm(8500)
@@ -288,9 +327,22 @@ export class Hub extends DurableObject<Env> {
   }
 
   private async tunnelFrame(ws: WebSocket, att: TAtt, f: Frame) {
+    if (f.type === T.ping) return this.send(ws, encodeFrame(T.pong, 0))
+    if (f.type === T.pong) return
+    if (f.type === T.register) return this.onRegister(ws, att, f)
+    if (f.type === T.blobPut) { att.lastBiz = Date.now(); await this.blobPut(ws, att, f.id, parseJson(f.payload)); return }
+    if (f.type === T.blobDelete) { att.lastBiz = Date.now(); await this.blobDelete(att, parseJson(f.payload)); return }
+    if (f.type === T.blobOffsetQuery) { att.lastBiz = Date.now(); await this.blobOffsetQuery(ws, att, f.id); return }
+    if (f.type === T.revokeAll) { att.lastBiz = Date.now(); return this.send(ws, jsonFrame(T.revokeAllAck, 0, { ok: true, revoked: 0 })) }
+
+    // 公用中转读侧限流（默认关）：超额只拒当前帧/流，不关隧道。
+    if (att.reg && att.instance && !this.chargeDevice(att.instance, f.type, f.payload.length)) {
+      this.rejectRateLimitedFrame(ws, att, f)
+      return
+    }
+    att.lastBiz = Date.now()
+
     switch (f.type) {
-      case T.ping: return this.send(ws, encodeFrame(T.pong, 0))
-      case T.register: return this.onRegister(ws, att, f)
       case T.httpHead: return this.onHead(att, f)
       case T.httpChunk: {
         const p = this.pending.get(f.id)
@@ -351,9 +403,6 @@ export class Hub extends DurableObject<Env> {
         this.mirror.remember(att.instance, parseJson(f.payload), this.admin.mirrorEnabled)
         return
       }
-      case T.blobPut: await this.blobPut(ws, att, f.id, parseJson(f.payload)); return
-      case T.blobDelete: await this.blobDelete(att, parseJson(f.payload)); return
-      case T.revokeAll: return this.send(ws, jsonFrame(T.revokeAllAck, 0, { ok: true, revoked: 0 }))
       default: return
     }
   }
@@ -401,7 +450,7 @@ export class Hub extends DurableObject<Env> {
       }
       this.admin.touchInstance(instance, version, att.ip, license)
     }
-    att.reg = true; att.instance = instance; att.version = version; att.license = license; att.saved = now
+    att.reg = true; att.instance = instance; att.version = version; att.license = license; att.saved = now; att.lastBiz = now
     ws.serializeAttachment(att)
     // blobUpload 声明本连接的分片能力；tunnelAuth 告知宿主本次注册是否经过密钥校验。
     const registeredAck: Record<string, unknown> = {
@@ -505,7 +554,7 @@ export class Hub extends DurableObject<Env> {
         this.mirror.flush(att.instance)
         this.admin.flushMetrics()
         this.admin.markSeen(att.instance)
-        if (att.reg && code !== 1000 && !['superseded', 'kicked by admin', 'heartbeat timeout'].includes(reason)) {
+        if (att.reg && code !== 1000 && !['superseded', 'kicked by admin', 'heartbeat timeout', 'business frame idle timeout'].includes(reason)) {
           this.ctx.waitUntil(this.webhook.alert('host.disconnect', att.instance, '宿主隧道意外断开', `实例 ${att.instance} 断开 (code=${code}, ${reason || '无原因'})`, att.instance))
         }
       }
@@ -617,13 +666,18 @@ export class Hub extends DurableObject<Env> {
         try { ws.close(1001, 'heartbeat timeout') } catch { /* */ }
         this.dropTunnel(att.tid); continue
       }
+      if (this.admin.publicRelayLimits && att.reg && now - (att.lastBiz ?? att.created) >= this.admin.publicRelayIdleTimeoutMs) {
+        if (att.instance) this.mirror.flush(att.instance)
+        try { ws.close(1000, 'business frame idle timeout') } catch { /* */ }
+        this.dropTunnel(att.tid); continue
+      }
       this.send(ws, encodeFrame(T.ping, 0))
       any = true; unreg ||= !att.reg
     }
 
-    // 回收片间空闲超时的未完成上传；旧完整 blob 不受影响，已创建的 R2 multipart 会话一并中止。
+    // 按创建时刻起算的 30 分钟 TTL 回收过期临时上传（片间空闲不再销毁进度）。
     for (const [tid, up] of [...this.blobUploads]) {
-      if (now - up.idleAt <= BLOB_UPLOAD_IDLE_MS) continue
+      if (now < up.expiresAt) continue
       this.blobUploads.delete(tid)
       if (up.upload) { try { await up.upload.abort() } catch { /* 已过期 */ } }
     }
@@ -758,7 +812,13 @@ export class Hub extends DurableObject<Env> {
         }, fallbackMs)
       }
       this.pending.set(id, p)
-      this.send(tun.ws, jsonFrame(T.httpRequest, id, { method: req.method, path: routedPath(url.pathname, url.search), headers: this.cleanHeaders(req) }))
+      const reqFrame = jsonFrame(T.httpRequest, id, { method: req.method, path: routedPath(url.pathname, url.search), headers: this.cleanHeaders(req) })
+      if (!this.chargeDevice(instance, T.httpRequest, reqFrame.byteLength - HEADER_LEN)) {
+        this.finishError(id, p, 'rate limited', 429)
+        return
+      }
+      tun.att.lastBiz = Date.now()
+      this.send(tun.ws, reqFrame)
       req.signal.addEventListener('abort', () => this.cancel(id))
       ;(async () => {
         try {
@@ -773,7 +833,14 @@ export class Hub extends DurableObject<Env> {
               if (p.sent > MAX_BODY) { this.finishError(id, p, 'request body too large', 413); this.send(tun.ws, encodeFrame(T.httpCancel, id)); return }
               for (let o = 0; o < value.length; o += CHUNK) {
                 if (!this.pending.has(id)) return
-                this.send(tun.ws, encodeFrame(T.httpBody, id, value.subarray(o, o + CHUNK)))
+                const slice = value.subarray(o, o + CHUNK)
+                if (!this.chargeDevice(instance, T.httpBody, slice.byteLength)) {
+                  this.finishError(id, p, 'rate limited', 429)
+                  this.send(tun.ws, encodeFrame(T.httpCancel, id))
+                  return
+                }
+                tun.att.lastBiz = Date.now()
+                this.send(tun.ws, encodeFrame(T.httpBody, id, slice))
               }
             }
           }
@@ -818,6 +885,18 @@ export class Hub extends DurableObject<Env> {
     if (byteLen > MAX_WS_MSG) { try { ws.close(1009, 'message too large') } catch { /* */ } return }
     const st = this.wsState.get(att.id)
     if (st && !st.ready) { if (st.queue.length < 256) st.queue.push(msg); return }
+    const fType = typeof msg === 'string' ? T.wsText : T.wsBinary
+    if (!this.chargeDevice(att.instance, fType, byteLen)) {
+      this.wsState.delete(att.id)
+      try { ws.close(1013, 'rate limited') } catch { /* */ }
+      const rb = enc.encode('rate limited')
+      const out = new Uint8Array(2 + rb.length)
+      new DataView(out.buffer).setUint16(0, 1013)
+      out.set(rb, 2)
+      this.send(t.ws, encodeFrame(T.wsClose, att.id, out))
+      return
+    }
+    t.att.lastBiz = Date.now()
     this.send(t.ws, typeof msg === 'string' ? encodeFrame(T.wsText, att.id, msg) : encodeFrame(T.wsBinary, att.id, new Uint8Array(msg)))
   }
 
@@ -871,61 +950,90 @@ export class Hub extends DurableObject<Env> {
   }
 
   /**
-   * 分片上传：宿主一次只发一片、收到 ack 才发下一片。
-   * 校验规则与上游 PROTOCOL.md 一致：offset 必须等于已确认的 nextOffset，
-   * 非尾片 offset+片长 < total 且 final:false，尾片 offset+片长 === total 且 final:true。
+   * 0x1F blobOffsetQuery（上游 v0.1.35）：查询本隧道保留的已确认上传进度。
+   * 回执复用 0x1D blobPut 同 id，带 query:true。
+   */
+  private async blobOffsetQuery(ws: WebSocket, att: TAtt, id: number) {
+    if (!this.env.BLOB || !att.reg || !att.instance) return
+    const up = this.blobUploads.get(att.tid)
+    if (up && Date.now() >= up.expiresAt) {
+      this.blobUploads.delete(att.tid)
+      if (up.upload) { try { await up.upload.abort() } catch { /* 已过期 */ } }
+    }
+    const cur = this.blobUploads.get(att.tid)
+    if (!cur) {
+      this.send(ws, encodeFrame(T.blobPut, id, JSON.stringify({ query: true, ok: false, error: 'no blob upload in progress' })))
+      return
+    }
+    this.send(ws, encodeFrame(T.blobPut, id, JSON.stringify({
+      query: true,
+      ok: true,
+      id: cur.id,
+      scope: cur.scope,
+      key: cur.key,
+      offset: cur.nextOffset,
+      total: cur.total,
+      done: cur.done,
+    })))
+  }
+
+  /**
+   * 分片上传（对齐上游 v0.1.35）：
+   * - 非法片只回 ok:false 而不销毁已有进度（不推进 offset），供 0x1F 查询续传；
+   * - 从创建时刻起 30 分钟 TTL 到期清扫，片间空闲不再丢进度；
+   * - 尾片提交成功后保留 done:true 轻量记录供 0x1F 查询，下一轮新片到来时自动替换。
    */
   private async blobPutChunk(ws: WebSocket, att: TAtt, id: number, r: any) {
     const now = Date.now()
-    // 失败 ack 会丢弃本次临时上传，旧的完整 blob 保持可读；宿主保留 dirty 由下一轮以新 id 从零重推。
-    const fail = async (error: string) => {
-      const up = this.blobUploads.get(att.tid)
-      this.blobUploads.delete(att.tid)
-      // 已经创建过 multipart 会话的要中止，避免 R2 侧残留。
-      if (up?.upload) { try { await up.upload.abort() } catch { /* 已 abort 或过期 */ } }
+    const replyErr = (error: string) => {
       this.send(ws, encodeFrame(T.blobPut, id, JSON.stringify({ ok: false, nextOffset: 0, done: false, error })))
     }
-
-    // 宿主失败后会用新 id 从零重推（见 PROTOCOL.md），此时丢弃旧临时上传、接受新 id；
-    // 迟到的旧 id ack 不会再被应答。
-    let up = this.blobUploads.get(att.tid)
-    // 新 id 到达：静默丢弃旧上传（旧 id 的迟到 ack 不再应答），让新上传从头开始。
-    if (up && up.id !== id) {
+    const abortPending = async () => {
+      const prev = this.blobUploads.get(att.tid)
       this.blobUploads.delete(att.tid)
-      if (up.upload) { try { await up.upload.abort() } catch { /* 已过期 */ } }
+      if (prev?.upload) { try { await prev.upload.abort() } catch { /* 已 abort 或过期 */ } }
+    }
+
+    // 清理已过期或已完成（仅留给查询的 done 记录）的旧上传。
+    let up = this.blobUploads.get(att.tid)
+    if (up && (up.done || now >= up.expiresAt)) {
+      await abortPending()
       up = undefined
     }
-    if (!up || now - up.idleAt > BLOB_UPLOAD_IDLE_MS) {
-      if (up) { this.blobUploads.delete(att.tid); if (up.upload) { try { await up.upload.abort() } catch { /* */ } } }
+
+    const offset = Number(r.offset)
+    const total = Number(r.total)
+    if (!Number.isSafeInteger(offset) || offset < 0) return replyErr('invalid offset')
+    if (!Number.isSafeInteger(total) || total <= 0 || total > MAX_BLOB) return replyErr('invalid total')
+    if (typeof r.final !== 'boolean') return replyErr('missing final')
+    const final = r.final
+
+    let chunk: Uint8Array
+    try { chunk = b64uDecode(String(r.cipher ?? '')) } catch { return replyErr('invalid cipher') }
+    if (!chunk.length) return replyErr('empty chunk')
+    if (chunk.length > MAX_CHUNK_BYTES) return replyErr('chunk too large')
+    const end = offset + chunk.length
+    if (final ? end !== total : end >= total) return replyErr('invalid chunk boundary')
+
+    if (offset === 0) {
       const scope = r.scope, key = String(r.key ?? '').trim()
-      if (!['messages', 'file'].includes(scope)) return fail('invalid scope')
-      if (!key || key.length > 512) return fail('invalid key')
+      if (!['messages', 'file'].includes(scope)) return replyErr('invalid scope')
+      if (!key || key.length > 512) return replyErr('invalid key')
       const creds = this.parseBlobCreds(r.creds)
-      if (creds === null) return fail('invalid creds')
-      const total = Number(r.total)
-      if (!Number.isSafeInteger(total) || total <= 0 || total > MAX_BLOB) return fail('invalid total')
-      // 首片必须从 offset 0 开始。
-      if (Number(r.offset) !== 0) return fail('first chunk must start at offset 0')
+      if (creds === null) return replyErr('invalid creds')
+      // 新一轮从零上传替换本隧道保留的旧进度。
+      if (up) await abortPending()
       up = {
-        id, instance: att.instance, scope, key, creds, total, nextOffset: 0, idleAt: now,
+        id, instance: att.instance, scope, key, creds, total, nextOffset: 0,
+        expiresAt: now + BLOB_UPLOAD_TTL_MS, done: false,
         upload: null, uploaded: [], pending: [], pendingBytes: 0,
       }
       this.blobUploads.set(att.tid, up)
+    } else {
+      if (!up || up.id !== id || up.total !== total || up.nextOffset !== offset) {
+        return replyErr('blob upload id or offset mismatch')
+      }
     }
-    up.idleAt = now
-
-    const offset = Number(r.offset)
-    if (!Number.isSafeInteger(offset) || offset !== up.nextOffset) return fail('offset mismatch')
-    const total = Number(r.total)
-    if (Number.isSafeInteger(total) && total !== up.total) return fail('total mismatch')
-    const final = r.final === true
-
-    let chunk: Uint8Array
-    try { chunk = b64uDecode(String(r.cipher ?? '')) } catch { return fail('invalid cipher') }
-    if (!chunk.length) return fail('empty chunk')
-    if (chunk.length > MAX_CHUNK_BYTES) return fail('chunk too large')
-    const end = offset + chunk.length
-    if (final ? end !== up.total : end >= up.total) return fail('invalid chunk boundary')
 
     up.nextOffset = end
     up.pending.push(chunk)
@@ -941,9 +1049,15 @@ export class Hub extends DurableObject<Env> {
       }
       await this.finishBlobUpload(att, up)
     } catch (e: any) {
-      return fail(e?.message ? String(e.message).slice(0, 200) : 'r2 upload failed')
+      await abortPending()
+      return replyErr(e?.message ? String(e.message).slice(0, 200) : 'r2 upload failed')
     }
-    this.blobUploads.delete(att.tid)
+    // 提交成功后保留 done:true 元数据供 0x1F 查询，释放内存与 R2 会话引用。
+    up.done = true
+    up.upload = null
+    up.uploaded = []
+    up.pending = []
+    up.pendingBytes = 0
     this.send(ws, encodeFrame(T.blobPut, id, JSON.stringify({ ok: true, nextOffset: up.total, done: true })))
   }
 
@@ -995,6 +1109,11 @@ export class Hub extends DurableObject<Env> {
       .filter(Boolean)
       .slice(0, 500)
     if (!keys.length) return
+    const curUp = this.blobUploads.get(att.tid)
+    if (curUp && curUp.scope === r.scope && keys.includes(curUp.key)) {
+      this.blobUploads.delete(att.tid)
+      if (curUp.upload) { try { await curUp.upload.abort() } catch { /* 已过期 */ } }
+    }
     await this.deleteR2Keys(bucket, keys.map(k => this.blobKey(att.instance, r.scope, k)))
     for (const k of keys) {
       this.ctx.storage.sql.exec('DELETE FROM blobs WHERE instance=? AND scope=? AND k=?', att.instance, r.scope, k)

@@ -208,6 +208,9 @@ export async function main() {
   for (const k of [
     'DO_LOCATION',
     'TUNNEL_HEARTBEAT_MS',
+    'PUBLIC_RELAY_LIMITS',
+    'PUBLIC_RELAY_BYTES_PER_SEC',
+    'PUBLIC_RELAY_IDLE_TIMEOUT_MS',
     'PLATFORM_MASTER_URL',
     'PLATFORM_CLAIM_CODE',
     'PLATFORM_NODE_NAME',
