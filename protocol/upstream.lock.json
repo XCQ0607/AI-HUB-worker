@@ -1,6 +1,6 @@
 {
   "upstream": "WNLUO/dsh-mobile-server",
-  "commit": "388419d56da50f49c0e425aeac374d4eccbee448",
+  "commit": "db2970f83510b31f2123f6d624c2526a5bca4bbe",
   "relayVersion": "0.1.35",
   "headerLen": 9,
   "mobilePrefix": "/api/mobile/v1/",
