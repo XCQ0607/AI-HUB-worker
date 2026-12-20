@@ -87,7 +87,7 @@ export function Storage() {
           <span className="small">
             <b>两类数据区别：</b>
             <b>离线镜像</b>（DO SQLite）缓存最近一次会话/工作区清单供断线兜底；
-            <b>R2 历史密文</b>（Cloudflare R2）存放宿主端到端加密的历史消息与文件密文（中转不持钥、7 天自动淘汰）。
+            <b>R2 历史密文</b>（Cloudflare R2）存放宿主端到端加密的历史消息与文件密文（中转不持钥，按最近访问 / <code>creds-only</code> 续期计算 7 天空闲淘汰，支持 <code>0x1F</code> 断点续传）。
           </span>
         </div>
       )}

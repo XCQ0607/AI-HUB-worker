@@ -180,28 +180,14 @@ export class Admin {
 
   // ---- admission & devices ----
   /**
-   * Read-only admission check at WebSocket handshake (aligned with upstream v0.1.34
-   * `check_admission(license, device_id)`): validates license status/expiry, and if
-   * `x-dsh-device` is provided, requires that device to be actively bound without
-   * creating new device bindings during handshake.
+   * Read-only admission check at WebSocket handshake (aligned with upstream db2970f8):
+   * validates license status/expiry; if `x-dsh-device` is provided:
+   * - already actively bound -> allow
+   * - revoked on this license -> reject (`device revoked`)
+   * - not yet bound -> allow if license still has remaining device quota (so `0x01 register`
+   *   can auto-bind on first connection), otherwise reject.
    */
   admitHandshake(license: string, deviceId = ''): string | null {
-    if (this.mode !== 'restricted') return null
-    if (!license.trim()) return 'this relay requires a license code'
-    const code = normLicense(license)
-    const l = this.sql.exec('SELECT id,status,expires_at FROM licenses WHERE code=?', code).toArray()[0]
-    if (!l) return 'invalid license code'
-    if (l.status !== 'active') return 'license revoked'
-    if (l.expires_at && Number(l.expires_at) < Date.now()) return 'license expired'
-    const dev = deviceId.trim()
-    if (dev) {
-      const existing = this.sql.exec('SELECT status FROM license_devices WHERE license_id=? AND device_id=?', l.id, dev).toArray()[0]
-      if (!existing || existing.status !== 'active') return 'device not bound'
-    }
-    return null
-  }
-
-  admit(license: string, instance = ''): string | null {
     if (this.mode !== 'restricted') return null
     if (!license.trim()) return 'this relay requires a license code'
     const code = normLicense(license)
@@ -209,22 +195,54 @@ export class Admin {
     if (!l) return 'invalid license code'
     if (l.status !== 'active') return 'license revoked'
     if (l.expires_at && Number(l.expires_at) < Date.now()) return 'license expired'
-    if (instance) {
-      const now = Date.now()
-      const existing = this.sql.exec('SELECT id,status FROM license_devices WHERE license_id=? AND device_id=?', l.id, instance).toArray()[0]
+    const dev = deviceId.trim()
+    if (dev) {
+      const existing = this.sql.exec('SELECT status FROM license_devices WHERE license_id=? AND device_id=?', l.id, dev).toArray()[0]
       if (existing) {
         if (existing.status !== 'active') return 'device revoked'
-        this.sql.exec('UPDATE license_devices SET last_seen=? WHERE id=?', now, existing.id)
       } else {
         const cnt = Number(this.sql.exec("SELECT COUNT(*) c FROM license_devices WHERE license_id=? AND status='active'", l.id).toArray()[0]?.c ?? 0)
         const limit = Number(l.device_limit ?? 1)
-        if (cnt >= limit) return 'license device limit reached'
-        this.sql.exec('INSERT INTO license_devices(id,license_id,device_id,device_name,platform,status,bound_at,last_seen) VALUES(?,?,?,?,?,?,?,?)',
-          crypto.randomUUID(), l.id, instance, instance, 'host', 'active', now, now)
+        if (cnt >= limit) return limit === 1 ? 'license already bound to another device' : 'license device limit reached'
       }
-      this.sql.exec('UPDATE licenses SET bound=?, last_used=? WHERE id=?', instance, now, l.id)
     }
     return null
+  }
+
+  /**
+   * Register-frame admission & auto-binding (aligned with upstream db2970f8):
+   * returns `{ error: null, binding? }` where `binding` is populated in restricted mode
+   * when an `instance` is bound, so `0x02 registered` can echo `licenseDevice` & `licenseBoundAt`.
+   */
+  admit(license: string, instance = '', deviceName = ''): { error: string | null; binding?: { device: string; boundAt: string } } {
+    if (this.mode !== 'restricted') return { error: null }
+    if (!license.trim()) return { error: 'this relay requires a license code' }
+    const code = normLicense(license)
+    const l = this.sql.exec('SELECT id,status,device_limit,expires_at FROM licenses WHERE code=?', code).toArray()[0]
+    if (!l) return { error: 'invalid license code' }
+    if (l.status !== 'active') return { error: 'license revoked' }
+    if (l.expires_at && Number(l.expires_at) < Date.now()) return { error: 'license expired' }
+    if (instance) {
+      const now = Date.now()
+      const cleanName = deviceName.trim().slice(0, 120)
+      const existing = this.sql.exec('SELECT id,status,bound_at,device_name FROM license_devices WHERE license_id=? AND device_id=?', l.id, instance).toArray()[0]
+      let boundAtMs = now
+      if (existing) {
+        if (existing.status !== 'active') return { error: 'device revoked' }
+        boundAtMs = Number(existing.bound_at || now)
+        const nextName = cleanName || String(existing.device_name || instance)
+        this.sql.exec('UPDATE license_devices SET last_seen=?, device_name=? WHERE id=?', now, nextName, existing.id)
+      } else {
+        const cnt = Number(this.sql.exec("SELECT COUNT(*) c FROM license_devices WHERE license_id=? AND status='active'", l.id).toArray()[0]?.c ?? 0)
+        const limit = Number(l.device_limit ?? 1)
+        if (cnt >= limit) return { error: limit === 1 ? 'license already bound to another device' : 'license device limit reached' }
+        this.sql.exec('INSERT INTO license_devices(id,license_id,device_id,device_name,platform,status,bound_at,last_seen) VALUES(?,?,?,?,?,?,?,?)',
+          crypto.randomUUID(), l.id, instance, cleanName || instance, 'host', 'active', now, now)
+      }
+      this.sql.exec('UPDATE licenses SET bound=?, last_used=? WHERE id=?', instance, now, l.id)
+      return { error: null, binding: { device: instance, boundAt: new Date(boundAtMs).toISOString() } }
+    }
+    return { error: null }
   }
 
   private bindDevice(licenseId: string, limit: number, deviceId: string, deviceName: string, platform: string) {

@@ -423,7 +423,8 @@ export class Hub extends DurableObject<Env> {
     if (instance && /[\/\x00-\x1f\x7f]/.test(instance)) return reject('invalid instanceId', { code: 'invalid_instance' })
     if (instance) this.pluginSeen.set(instance, { version, at: now })
     const license = String(r.license || att.license || '')
-    const err = this.admin.admit(license, instance)
+    const hostName = typeof r.name === 'string' ? r.name.trim().slice(0, 120) : ''
+    const { error: err, binding } = this.admin.admit(license, instance, hostName)
     if (err) return reject(err)
     const secret = this.env.TUNNEL_REGISTER_SECRET
     if (secret && !ctEq(String(r.secret ?? ''), secret)) return reject('bad registration secret', { code: 'bad_register_secret' })
@@ -452,13 +453,25 @@ export class Hub extends DurableObject<Env> {
     }
     att.reg = true; att.instance = instance; att.version = version; att.license = license; att.saved = now; att.lastBiz = now
     ws.serializeAttachment(att)
-    // blobUpload 声明本连接的分片能力；tunnelAuth 告知宿主本次注册是否经过密钥校验。
+    // blobUpload 声明本连接的分片能力与续期口径；tunnelAuth 告知宿主是否经过密钥校验；
+    // licenseDevice / licenseBoundAt 在限制模式绑定成功后回传，未绑定时不出现。
     const registeredAck: Record<string, unknown> = {
       ok: true,
       mirror: this.admin.mirrorEnabled,
       tunnelAuth: secret ? 'secret' : 'none',
     }
-    if (this.env.BLOB) registeredAck.blobUpload = { maxChunkBytes: MAX_CHUNK_BYTES, maxBlobBytes: MAX_BLOB }
+    if (this.env.BLOB) {
+      registeredAck.blobUpload = {
+        maxChunkBytes: MAX_CHUNK_BYTES,
+        maxBlobBytes: MAX_BLOB,
+        ttlSeconds: Math.floor(BLOB_TTL / 1000),
+        credsAck: true,
+      }
+    }
+    if (binding) {
+      registeredAck.licenseDevice = binding.device
+      registeredAck.licenseBoundAt = binding.boundAt
+    }
     this.send(ws, jsonFrame(T.registered, 0, registeredAck))
   }
 
@@ -932,10 +945,29 @@ export class Hub extends DurableObject<Env> {
     if (!bucket || !att.reg || !att.instance || !r) return
     const scope = r.scope, key = String(r.key ?? '').trim()
 
+    // creds-only 续期（空 cipher，上游 db2970f8）：无论 id=0 还是 id≠0，都刷新 creds + updated 并回执。
+    // 目标不存在或已过期时回 { ok: false, credsOnly: true, miss: true }，宿主据此清指纹重推正文。
+    if (typeof r.cipher === 'string' && r.cipher.trim() === '') {
+      let kept = false
+      if (['messages', 'file'].includes(scope) && key && key.length <= 512) {
+        const creds = this.parseBlobCreds(r.creds)
+        if (creds !== null) {
+          const row = sql.exec('SELECT updated FROM blobs WHERE instance=? AND scope=? AND k=?', att.instance, scope, key).toArray()[0]
+          const now = Date.now()
+          if (row && now - Number(row.updated) < BLOB_TTL) {
+            sql.exec('UPDATE blobs SET creds=?, updated=? WHERE instance=? AND scope=? AND k=?', creds, now, att.instance, scope, key)
+            kept = true
+          }
+        }
+      }
+      this.send(ws, encodeFrame(T.blobPut, id, JSON.stringify({ ok: kept, credsOnly: true, miss: !kept })))
+      return
+    }
+
     // id !== 0：分片上传。首片带 scope/key/creds，后续片只带 offset/total/final/cipher。
     if (id !== 0) return this.blobPutChunk(ws, att, id, r)
 
-    // id === 0：旧整包语义，保持不变。
+    // id === 0：旧整包语义（不回执）。
     if (!['messages', 'file'].includes(scope) || !key || key.length > 512) return
     const creds = this.parseBlobCreds(r.creds)
     if (creds === null) return
@@ -944,8 +976,6 @@ export class Hub extends DurableObject<Env> {
       try { bytes = b64uDecode(r.cipher) } catch { return }
       if (bytes.length > MAX_BLOB_INLINE) return
       await this.blobWrite(att, scope, key, creds, bytes)
-    } else if (r.cipher === '' && creds !== '[]') {
-      sql.exec('UPDATE blobs SET creds=? WHERE instance=? AND scope=? AND k=?', creds, att.instance, scope, key)
     }
   }
 
@@ -1170,6 +1200,8 @@ export class Hub extends DurableObject<Env> {
     if (!creds.some(c => hashes.includes(c.hash) && (!c.expiresAt || c.expiresAt > now))) return notFound()
     const obj = await bucket.get(this.blobKey(instance, scope, key))
     if (!obj) return notFound()
-    return json(200, { ok: true, scope, key, cipher: b64uEncode(new Uint8Array(await obj.arrayBuffer())), updatedAt: Number(row.updated) })
+    // 上游 6cd24f3b：TTL 按最近一次访问算，读命中即续期。
+    this.ctx.storage.sql.exec('UPDATE blobs SET updated=? WHERE instance=? AND scope=? AND k=?', now, instance, scope, key)
+    return json(200, { ok: true, scope, key, cipher: b64uEncode(new Uint8Array(await obj.arrayBuffer())), updatedAt: now })
   }
 }

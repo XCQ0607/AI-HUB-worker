@@ -64,7 +64,7 @@
 | 能力 | 说明 |
 | --- | --- |
 | 离线镜像（`0x17`） | DO SQLite 热缓存 + 变更落盘；支持明文清单与端到端 `env` 密文信封透传，正文被拒时仍刷新凭据摘要 |
-| 历史密文（`0x1D`–`0x1F`） | R2 存储宿主端到端加密后的密文，支持 `0x1F` offset 查询断点续传（30 分钟上传 TTL）与 7 天存储 TTL 淘汰，中转不持有密钥 |
+| 历史密文（`0x1D`–`0x1F`） | R2 存储宿主端到端加密后的密文，支持 `0x1F` offset 查询断点续传（30 分钟上传 TTL）、`creds-only` 续期回执与按最近访问续期的 7 天空闲淘汰，中转不持有密钥 |
 | Webhook 告警 | Bark / Telegram / 飞书 / 钉钉 / 企业微信 / Discord / 自定义 HMAC；断线、旧版本、登录爆破三类事件，带冷却与 SSRF 防护 |
 
 ### 控制台
@@ -322,7 +322,7 @@ Worker 入口代码在全球边缘节点自动就近执行；真正有区域归�
 
 ## 与上游协议的差异
 
-与 [WNLUO/dsh-mobile-server](https://github.com/WNLUO/dsh-mobile-server)（基线 `v0.1.35`，commit `388419d5`）在隧道线协议上保持兼容，架构层面按 Workers / DO 运行时做了调整。
+与 [WNLUO/dsh-mobile-server](https://github.com/WNLUO/dsh-mobile-server)（基线 `v0.1.35`，commit `db2970f8`）在隧道线协议上保持兼容，架构层面按 Workers / DO 运行时做了调整。
 
 **协议一致**：`HEADER_LEN = 9`、29 个在役二值帧指令（`0x01`–`0x1F`，`0x1A` / `0x1B` 离线推送帧已按上游 `v0.1.32` 退役，`0x1F blobOffsetQuery` 已按 `v0.1.35` 同步）一致，无 `0x20+` 私有指令；CI 运行 `npm run protocol:check` 校验锁文件与生成代码，防漂移。
 
@@ -331,7 +331,7 @@ Worker 入口代码在全球边缘节点自动就近执行；真正有区域归�
 | 上游行为 | 本地实现 |
 | --- | --- |
 | `0x01 register` 携带 `secret` / `version` / `license`，不再发 `pairingCode` | `hub.ts` 依次校验 `instanceId`（≤128B）、注册密钥、最低版本、实例归属与在线上限 |
-| `0x02 registered` 回执携带 `mirror`、`tunnelAuth`（`secret`/`none`）与可选 `blobUpload` | `hub.ts` 按配置如实回传，供宿主面板展示鉴权与分片能力 |
+| `0x02 registered` 回执携带 `mirror`、`tunnelAuth`（`secret`/`none`）、可选 `blobUpload`（含 `ttlSeconds`/`credsAck`）与绑定回执（`licenseDevice`/`licenseBoundAt`） | `hub.ts` 按配置与绑定状态如实回传，供宿主面板展示鉴权、绑定与续期节拍 |
 | `0x0C wsError` 在 `id=0` 时表示中转拒绝，可带 `code` | 返回 `bad_register_secret` / `plugin_too_old` / `instance_mismatch` / `instance_id_too_long` / `too_many_tunnels` |
 | `0x0F wsClose` 的载荷为 2 字节 code + 可选 UTF-8 reason | 已解析并透传给手机侧 |
 | `0x17 sync` 支持 `env` 密文信封透传，且正文被拒时仍刷新 `creds` | `mirror.ts` 原样透传字符串/含 `env` 对象信封，坏正文不冻结设备吊销 |
@@ -345,9 +345,9 @@ Worker 入口代码在全球边缘节点自动就近执行；真正有区域归�
 
 上游 `v0.1.28`–`v0.1.35` 引入的能力已对齐，实现位置在 `worker/src/hub.ts` 与 `worker/src/mirror.ts`：
 
-**分片上传与断点续传（`0x02` + `0x1D` + `0x1F`）**。绑定 R2 时，`registered` 帧附带 `blobUpload: { maxChunkBytes: 49152, maxBlobBytes: 67108864 }`，宿主据此启用分片；未绑定 R2 时不下发该字段，宿主自动回退到旧 `blobPut id=0` 整包语义（单条上限 5 MiB）。
+**分片上传与断点续传（`0x02` + `0x1D` + `0x1F`）**。绑定 R2 时，`registered` 帧附带 `blobUpload: { maxChunkBytes: 49152, maxBlobBytes: 67108864, ttlSeconds: 604800, credsAck: true }`，宿主据此启用分片并按 `ttlSeconds` 计算静置 blob 的续期节拍；未绑定 R2 时不下发该字段，宿主自动回退到旧 `blobPut id=0` 整包语义（单条上限 5 MiB）。
 
-分片仍用 `0x1D`，宿主以非零 `u32` 递增 id 标识上传，每条隧道最多一条在途上传。首片携带 `{scope, key, creds, offset: 0, total, final, cipher}`，后续片只需 `{offset, total, final, cipher}`；中转以相同 type/id 回 `{ok, nextOffset, done}`。宿主开启新一轮上传前可先发 `0x1F blobOffsetQuery` 查询已确认进度，中转用 `0x1D` 同 id 返回 `{query: true, ok: true, id, scope, key, offset, total, done}`（无进度时 `ok: false`）。
+分片仍用 `0x1D`，宿主以非零 `u32` 递增 id 标识上传，每条隧道最多一条在途上传。首片携带 `{scope, key, creds, offset: 0, total, final, cipher}`，后续片只需 `{offset, total, final, cipher}`；中转以相同 type/id 回 `{ok, nextOffset, done}`。空 `cipher` 的 `creds-only` 续期帧（支持 `id=N` 与 `id=0`）刷新 `creds` 与 `updated` 并回 `{ok: true, credsOnly: true, miss: false}`，目标不存在或已过期时回 `{ok: false, credsOnly: true, miss: true}` 供宿主清指纹重推；`blobGet` 读命中时同步刷新 `updated`，使 7 天 TTL 按最近一次访问计算。宿主开启新一轮上传前可先发 `0x1F blobOffsetQuery` 查询已确认进度，中转用 `0x1D` 同 id 返回 `{query: true, ok: true, id, scope, key, offset, total, done}`（无进度时 `ok: false`）。
 
 非法片只返回 `ok: false` 而不销毁已确认进度；片间空闲不再回收上传，改为从创建时刻起算 30 分钟 TTL 由 `alarm()` 定时清扫，尾片提交后保留 `done: true` 供查询（断线或 `0x1E blobDelete` 删到对应 key 时立即清理）。超过 5 MiB 的密文按 R2 multipart 5 MiB 等长分片流式写入，单条上限 64 MiB，不占用大量 DO 内存。
 

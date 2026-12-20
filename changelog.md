@@ -2,6 +2,20 @@
 
 All notable changes to **AI-HUB-worker** (`XCQ0607/AI-HUB-worker`) will be documented in this file.
 
+## v1.0.4 (2026-12-20)
+
+### 上游 `db2970f8`（v0.1.35）同步：设备自动绑定回执与 Blob 访问续期
+
+- **同步上游 `WNLUO/dsh-mobile-server` 至 `db2970f8`（relay `v0.1.35`）**：更新 `protocol/upstream.lock.json` 与 `worker/src/protocol.generated.ts`。
+- **一码一设备自动绑定握手兼容与回执**：
+  - 修复限制模式下 `admitHandshake()` 对未满额新激活码携带 `x-dsh-device` 握手时提前拒连的问题：未绑满时放行握手，由 `0x01 register` 自动落库绑定（同时记录宿主上报的 `name`），满额或已吊销设备在握手与注册两处统一返回清晰拒绝原因；
+  - `0x02 registered` 回执在限制模式绑定成功后附带 `licenseDevice` 与 `licenseBoundAt`（ISO 时间串），未绑定时不输出。
+- **Blob 按最近访问续期与 `creds-only` 回执**：
+  - `0x02 registered` 的 `blobUpload` 新增 `ttlSeconds`（604800）与 `credsAck: true`；
+  - `0x1D blobPut` 收到空 `cipher` 的 `creds-only` 续期帧（支持 `id=N` 与 `id=0`）时刷新 `creds` 与 `updated` 并回 `{ ok: true, credsOnly: true, miss: false }`，目标不存在或已过期时回 `{ ok: false, credsOnly: true, miss: true }`；
+  - `blobGet` 读命中时同步刷新 `updated` 时间戳，避免静置会话满 7 天被误淘汰。
+- **控制台 UX 优化**：优化「激活码」页面限制模式提示与已绑定设备抽屉（展示宿主名、可复制宿主实例 ID 及自动绑定说明）；更新「存储与推送」页 R2 历史密文滑动 TTL 与续期说明。
+
 ## v1.0.3 (2026-12-15)
 
 ### 上游 v0.1.35 协议与连接治理同步

@@ -151,7 +151,7 @@ export function Licenses() {
         }>
         <div className="banner">
           {mode === 'restricted'
-            ? <><ShieldAlert size={16} className="warn" /><span>当前为 <b>限制模式</b>：插件连接 <code>/tunnel</code> 时须携带有效且未过期的激活码（在插件面板「中转设置」填入，或通过请求头 <code>x-dsh-license</code> 传递）。</span></>
+            ? <><ShieldAlert size={16} className="warn" /><span>当前为 <b>限制模式</b>：插件连接 <code>/tunnel</code> 时须携带有效且未过期的激活码（在插件面板「中转设置」填入，或通过请求头 <code>x-dsh-license</code> 传递）。未绑定设备的码在首次注册成功时自动绑定宿主实例，换电脑前请先在设备列表中解绑。</span></>
             : <span>当前为 <b>开放模式</b>：任何知道本中转地址的宿主都可直接建隧道（仍受 <code>TUNNEL_REGISTER_SECRET</code> 约束）。</span>}
         </div>
       </Card>
@@ -308,15 +308,15 @@ export function Licenses() {
 
       <Drawer open={!!selected} title="已绑定设备" subtitle={selected?.code} onClose={() => setSelected(null)}>
         {loadingDev ? <p className="muted">加载设备列表…</p> : devices.length === 0 ? (
-          <EmptyState icon={<Laptop size={22} />} title="尚未绑定设备" hint="宿主首次携带该激活码连入 /tunnel 时会自动绑定" />
+          <EmptyState icon={<Laptop size={22} />} title="尚未绑定设备" hint="把激活码填入电脑端「中转激活码」后，首次注册成功会自动绑定该宿主实例；换电脑前可在此解绑" />
         ) : (
           <div className="stack-sm">
             {devices.map(d => (
               <div className="dev-card" key={d.id}>
                 <div>
-                  <div className="dev-name">{d.deviceName || shortId(d.deviceId, 26)}</div>
-                  <div className="muted small">ID: <code>{shortId(d.deviceId, 28)}</code></div>
-                  <div className="muted small">{d.platform || 'host'} · 绑定 {fmtTime(d.boundAt)} · 最近 {ago(d.lastSeenAt)}</div>
+                  <div className="dev-name">{d.deviceName || '未命名宿主'}</div>
+                  <div className="mono-cell muted small">宿主实例 <code>{shortId(d.deviceId, 28)}</code><CopyBtn value={d.deviceId} label="宿主实例 ID" /></div>
+                  <div className="muted small">{d.platform ? `${d.platform} · ` : ''}绑定于 {fmtTime(d.boundAt)} · 最近 {ago(d.lastSeenAt)}</div>
                 </div>
                 <button className="btn-ghost btn-sm danger" onClick={async () => {
                   try { await api(`/licenses/${selected.id}/devices/${encodeURIComponent(d.deviceId)}`, { method: 'DELETE' }); toast('已解绑设备', 'success'); openDevices(selected); load() }
