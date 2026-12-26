@@ -1,7 +1,7 @@
 // AUTO-GENERATED from protocol/upstream.lock.json — DO NOT EDIT.
-// Upstream: WNLUO/dsh-mobile-server@db2970f83510b31f2123f6d624c2526a5bca4bbe (relay v0.1.35)
+// Upstream: WNLUO/dsh-mobile-server@c710ef7da0b5314085071504f9ad5782ee3ef577 (relay v0.1.35)
 
-export const UPSTREAM_COMMIT = 'db2970f83510b31f2123f6d624c2526a5bca4bbe'
+export const UPSTREAM_COMMIT = 'c710ef7da0b5314085071504f9ad5782ee3ef577'
 export const UPSTREAM_RELAY_VERSION = '0.1.35'
 
 export const T = {
